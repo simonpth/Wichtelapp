@@ -121,17 +121,16 @@ openssl rand -base64 24      # erzeugt ein Passwort, kopieren
 nano .env
 ```
 
-Trage drei Werte ein:
+Trage zwei Werte ein:
 
 ```
 ADMIN_PASSWORD=das-gerade-erzeugte-passwort
-ACCESS_PASSWORD=zugangspasswort-fuer-alle
 DOMAIN=wichtel.deine-domain.de
 ```
 
 - `DOMAIN` ohne `https://` und ohne Slash.
-- `ACCESS_PASSWORD` bekommen alle Teilnehmer von dir. Es darf merkbar sein, braucht aber mindestens 6 Zeichen und muss sich vom Admin-Passwort unterscheiden.
-- Passwörter ohne `$` und ohne Anführungszeichen. Speichere das Admin-Passwort in deinem Passwortmanager.
+- Das Passwort ohne `$` und ohne Anführungszeichen. Speichere es in deinem Passwortmanager.
+- Das Zugangspasswort für die Teilnehmer legst du später in der Admin-Konsole fest (Schritt 9).
 
 In `nano` speicherst du mit `Strg+O`, `Enter` und beendest mit `Strg+X`. Dann die Datei schützen:
 
@@ -195,12 +194,13 @@ Ist Port 8080 auf deinem Mac belegt, nimm `-L 9090:127.0.0.1:8080` und öffne `h
 
 ## 9. Wichteln durchführen
 
-1. Allen `https://DOMAIN/wichtel/` und das Zugangspasswort schicken.
-2. Jede Person gibt das Zugangspasswort ein, legt sich mit Name, Wünschen und eigenem Passwort an und kann Ausschlüsse ankreuzen.
-3. Probier es zuerst selbst aus, am besten auf dem Handy.
-4. In der Konsole siehst du, wer sich angelegt hat. Ausschlüsse, die du schon kennst (z. B. Paare), kannst du dort selbst setzen. Soll es in beide Richtungen gelten, hake es bei beiden an.
-5. Wenn alle angelegt sind: **Auslosen** klicken. Danach kann sich niemand mehr neu anlegen.
-6. Den Teilnehmern Bescheid geben: Nach der Anmeldung mit Name und Passwort sehen sie jetzt, wen sie beschenken.
+1. In der Konsole unter **Zugangspasswort** ein Passwort festlegen, das alle bekommen (mindestens 6 Zeichen, darf merkbar sein). Vorher kann sich niemand anlegen.
+2. Allen `https://DOMAIN/wichtel/` und das Zugangspasswort schicken.
+3. Jede Person gibt das Zugangspasswort ein, legt sich mit Name, Wünschen und eigenem Passwort an und kann Ausschlüsse ankreuzen.
+4. Probier es zuerst selbst aus, am besten auf dem Handy.
+5. In der Konsole siehst du, wer sich angelegt hat. Ausschlüsse, die du schon kennst (z. B. Paare), kannst du dort selbst setzen. Soll es in beide Richtungen gelten, hake es bei beiden an.
+6. Wenn alle angelegt sind: **Auslosen** klicken. Danach kann sich niemand mehr neu anlegen.
+7. Den Teilnehmern Bescheid geben: Nach der Anmeldung mit Name und Passwort sehen sie jetzt, wen sie beschenken.
 
 Gut zu wissen:
 
@@ -291,11 +291,12 @@ Danach in der Firewall die Ports 80 und 443 wieder schließen.
 |---|---|
 | `permission denied … docker.sock` | Nach `usermod` neu anmelden (Schritt 2). |
 | `Bitte … in der Datei .env setzen` | `.env` fehlt oder ein Wert ist leer. Befehle im Ordner `~/Wichtelapp` ausführen. |
-| `wichtel` startet ständig neu | `docker compose logs wichtel`. Meist ist ein Passwort zu kurz oder `ACCESS_PASSWORD` fehlt bzw. ist gleich dem Admin-Passwort. |
+| `wichtel` startet ständig neu | `docker compose logs wichtel`. Meist ist `ADMIN_PASSWORD` kürzer als 8 Zeichen. |
 | `port is already allocated` bzw. `address already in use` | Ein anderer Dienst nutzt den Port. Mit `sudo ss -tlnp` ansehen. Ein ungenutzter Webserver lässt sich mit `sudo systemctl disable --now nginx` (oder `apache2`) abschalten. Wird er gebraucht, kann Caddy nicht parallel laufen. Dann muss die Konfiguration angepasst werden, sodass der vorhandene Webserver an den Teilnehmer-Port 3001 weiterleitet. |
 | Kein Zertifikat, Browser meldet Verbindungsfehler | `docker compose logs caddy`. Prüfen: Zeigt `dig +short DOMAIN` auf die VM? Sind 80 und 443 beim Anbieter und in `ufw` offen? Ein falscher `AAAA`-Eintrag? Danach `docker compose restart caddy`. Nicht viele Male hintereinander versuchen, Let's Encrypt begrenzt Fehlversuche. |
 | `http://localhost:8080/admin` lädt nicht | Läuft der SSH-Tunnel noch? Läuft die App (`docker compose ps`)? |
 | `Falsches Passwort` | Wert in `.env` prüfen. Nach Änderungen `docker compose up -d` ausführen. |
-| „Falsches Zugangspasswort“ | Wert von `ACCESS_PASSWORD` in `.env` prüfen. Nach Änderungen `docker compose up -d`. |
+| „Falsches Zugangspasswort“ | In der Admin-Konsole unter **Zugangspasswort** nachsehen. |
+| „Die Anmeldung ist noch nicht freigeschaltet“ | In der Admin-Konsole ein Zugangspasswort festlegen. |
 | „Name oder Passwort falsch“ | Name so schreiben wie beim Anlegen (Groß-/Kleinschreibung egal). Sonst in der Konsole **Passwort zurücksetzen**. |
 | „Keine gültige Auslosung möglich“ | Die Meldung nennt die betroffenen Personen. Bei ihnen Ausschlüsse entfernen. |

@@ -225,3 +225,23 @@ fieldset.field legend {
   font-size: 0.85rem;
   color: var(--accent);
 }
+
+/* Startseite: zwei Karten nebeneinander, auf schmalen Bildschirmen untereinander. */
+.split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+  align-items: start;
+}
+
+.split .card {
+  margin-bottom: 0;
+}
+
+@media (max-width: 640px) {
+  .split { grid-template-columns: 1fr; }
+}
+
+main:has(> .split:not([hidden])) {
+  max-width: 960px;
+}

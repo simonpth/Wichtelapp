@@ -36,6 +36,20 @@
       <p id="global-error" class="error" hidden></p>
 
       <section class="card">
+        <h2>Zugangspasswort</h2>
+        <p class="muted">
+          Dieses Passwort gibst du allen Teilnehmern. Ohne es kann sich niemand anlegen oder anmelden.
+          Nach einer Änderung bleiben Angemeldete angemeldet, alle anderen brauchen das neue Passwort.
+        </p>
+        <p id="access-missing" class="error" hidden>Noch kein Zugangspasswort gesetzt. Bis dahin kann sich niemand anlegen.</p>
+        <form id="access-form" class="row">
+          <input id="access-password" type="text" minlength="6" maxlength="200" placeholder="Zugangspasswort (mind. 6 Zeichen)" autocomplete="off" spellcheck="false" required>
+          <button type="submit">Speichern</button>
+        </form>
+        <p id="access-status" class="muted" hidden></p>
+      </section>
+
+      <section class="card">
         <h2>Teilnehmer</h2>
         <p class="muted">
           Teilnehmer legen sich mit dem Zugangspasswort selbst an<span id="public-url-text" hidden>:

@@ -28,17 +28,16 @@ function freePort() {
 
 // Startet den Server. Löst mit { child, admin, pub } auf, oder mit { exitCode, stderr },
 // wenn er sich gleich wieder beendet.
-async function startServer(envOverrides = {}) {
+async function startServer(envOverrides = {}, dir = dataDir) {
   const [port, publicPort] = [await freePort(), await freePort()];
   const child = spawn(process.execPath, [SERVER], {
     env: {
       ...process.env,
-      DATA_DIR: dataDir,
+      DATA_DIR: dir,
       PORT: String(port),
       PUBLIC_PORT: String(publicPort),
       ADMIN_HOST: "127.0.0.1",
       ADMIN_PASSWORD: PASSWORD,
-      ACCESS_PASSWORD: ACCESS,
       ...envOverrides,
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -111,6 +110,7 @@ before(async () => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "wichtel-test-"));
   ({ child: server, admin, pub } = await startServer());
   adminCookie = cookieOf(await call(admin, "POST", "/api/login", { password: PASSWORD }));
+  assert.equal((await asAdmin("PUT", "/api/access-password", { password: ACCESS })).status, 200);
   accessCookie = cookieOf(await call(pub, "POST", "/api/p/access", { password: ACCESS }));
   assert.ok(adminCookie && accessCookie);
 });
@@ -128,16 +128,99 @@ beforeEach(async () => {
 });
 
 describe("Start des Servers", () => {
-  it("verweigert den Start ohne Zugangspasswort", async () => {
-    const { exitCode, stderr } = await startServer({ ACCESS_PASSWORD: "" });
+  it("verweigert den Start ohne Admin-Passwort", async () => {
+    const { exitCode, stderr } = await startServer({ ADMIN_PASSWORD: "kurz" });
     assert.equal(exitCode, 1);
-    assert.match(stderr, /ACCESS_PASSWORD/);
+    assert.match(stderr, /ADMIN_PASSWORD/);
   });
 
-  it("verweigert den Start, wenn Zugangs- und Admin-Passwort gleich sind", async () => {
-    const { exitCode, stderr } = await startServer({ ACCESS_PASSWORD: PASSWORD });
-    assert.equal(exitCode, 1);
-    assert.match(stderr, /unterscheiden/);
+  it("ohne gesetztes Zugangspasswort kann sich niemand anlegen", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wichtel-leer-"));
+    const fresh = await startServer({}, dir);
+    try {
+      const access = await call(fresh.pub, "POST", "/api/p/access", { password: "" });
+      assert.equal(access.status, 423);
+      assert.match(access.data.error, /noch nicht freigeschaltet/);
+      assert.equal((await call(fresh.pub, "GET", "/api/p/status")).data.access, false);
+      const reg = await call(fresh.pub, "POST", "/api/p/register", { name: "Anna", password: "geheim-1" });
+      assert.equal(reg.status, 403);
+      const login = await call(fresh.admin, "POST", "/api/login", { password: PASSWORD });
+      const st = await call(fresh.admin, "GET", "/api/state", undefined, { Cookie: cookieOf(login) });
+      assert.equal(st.data.accessPassword, null);
+    } finally {
+      await stopServer(fresh.child);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Zugangspasswort in der Admin-Konsole", () => {
+  // Am Ende jedes Tests wieder auf das Standard-Zugangspasswort zurück.
+  const restore = async () => {
+    await asAdmin("PUT", "/api/access-password", { password: ACCESS });
+    accessCookie = cookieOf(await call(pub, "POST", "/api/p/access", { password: ACCESS }));
+  };
+
+  it("wird angezeigt", async () => {
+    assert.equal((await state()).accessPassword, ACCESS);
+  });
+
+  it("prüft Länge und Unterschied zum Admin-Passwort", async () => {
+    const set = (password) => asAdmin("PUT", "/api/access-password", { password });
+    assert.equal((await set("kurz")).status, 400);
+    assert.equal((await set("      ")).status, 400);
+    assert.equal((await set(42)).status, 400);
+    assert.equal((await set("x".repeat(201))).status, 400);
+    const same = await set(PASSWORD);
+    assert.equal(same.status, 400);
+    assert.match(same.data.error, /Admin-Passwort/);
+    assert.equal((await state()).accessPassword, ACCESS);
+  });
+
+  it("nur mit Admin-Anmeldung und nicht über den öffentlichen Port", async () => {
+    assert.equal((await call(admin, "PUT", "/api/access-password", { password: "neu-123456" })).status, 401);
+    const viaPub = await call(pub, "PUT", "/api/access-password", { password: "neu-123456" },
+      { Cookie: adminCookie });
+    assert.equal(viaPub.status, 404);
+    // Teilnehmer sehen das Zugangspasswort nirgends
+    const { as } = await register("Anna");
+    assert.doesNotMatch(JSON.stringify((await as("GET", "/api/p/me")).data), new RegExp(ACCESS));
+    assert.equal((await state()).accessPassword, ACCESS);
+  });
+
+  it("ändern: neues gilt, altes nicht mehr, Angemeldete bleiben angemeldet", async () => {
+    const { as } = await register("Anna", { password: "geheim-anna" });
+    try {
+      const res = await asAdmin("PUT", "/api/access-password", { password: "  Neues-Zugang-1  " });
+      assert.equal(res.status, 200);
+      assert.equal(res.data.accessPassword, "Neues-Zugang-1");
+
+      // altes Zugangs-Cookie gilt nicht mehr: kein Anlegen. Angemeldete bleiben angemeldet.
+      assert.equal((await client()("GET", "/api/p/status")).data.access, false);
+      const reg = await client()("POST", "/api/p/register", { name: "Ben", password: "geheim-ben" });
+      assert.equal(reg.status, 403);
+      assert.equal((await as("GET", "/api/p/me")).status, 200);
+
+      assert.equal((await call(pub, "POST", "/api/p/access", { password: ACCESS })).status, 401);
+      await wait(1100);
+      const ok = await call(pub, "POST", "/api/p/access", { password: "Neues-Zugang-1" });
+      assert.equal(ok.status, 200);
+      const reg2 = await call(pub, "POST", "/api/p/register", { name: "Ben", password: "geheim-ben" },
+        { Cookie: cookieOf(ok) });
+      assert.equal(reg2.status, 200);
+    } finally {
+      await restore();
+    }
+  });
+
+  it("nach dem Ändern ist die Sperre durch Fehlversuche aufgehoben", async () => {
+    try {
+      assert.equal((await call(pub, "POST", "/api/p/access", { password: "falsch" })).status, 401);
+      await asAdmin("PUT", "/api/access-password", { password: "Anderes-Zugang-2" });
+      assert.equal((await call(pub, "POST", "/api/p/access", { password: "Anderes-Zugang-2" })).status, 200);
+    } finally {
+      await restore();
+    }
   });
 });
 
@@ -187,14 +270,23 @@ describe("Trennung der Ports", () => {
 });
 
 describe("Zugangspasswort", () => {
-  it("ohne Zugang kann man sich weder anlegen noch anmelden", async () => {
+  it("ohne Zugang kann man sich nicht anlegen", async () => {
     const reg = await call(pub, "POST", "/api/p/register", { name: "Anna", password: "geheim-1" });
     assert.equal(reg.status, 403);
     assert.equal((await state()).participants.length, 0);
-    const log = await call(pub, "POST", "/api/p/login", { name: "Anna", password: "geheim-1" });
-    assert.equal(log.status, 403);
     const status = (await call(pub, "GET", "/api/p/status")).data;
     assert.deepEqual(status, { access: false, loggedIn: false, registrationOpen: true });
+  });
+
+  it("Anmelden geht auch ohne Zugang, aber nur mit richtigem Passwort", async () => {
+    await register("Anna", { password: "geheim-anna" });
+    const wrong = await call(pub, "POST", "/api/p/login", { name: "Anna", password: "falsch-123" });
+    assert.equal(wrong.status, 401);
+    await wait(1100);
+    const ok = await call(pub, "POST", "/api/p/login", { name: "Anna", password: "geheim-anna" });
+    assert.equal(ok.status, 200);
+    const me = await call(pub, "GET", "/api/p/me", undefined, { Cookie: cookieOf(ok) });
+    assert.equal(me.data.name, "Anna");
   });
 
   it("falsches Zugangspasswort wird abgelehnt und gebremst", async () => {
@@ -611,9 +703,7 @@ describe("Neustart", () => {
     assert.equal((await client()("GET", "/api/p/status")).data.access, true);
   });
 
-  it("neues Zugangspasswort macht alte Zugangs-Cookies ungültig", async () => {
-    await stopServer(server);
-    ({ child: server, admin, pub } = await startServer({ ACCESS_PASSWORD: "anderes-pw-789" }));
-    assert.equal((await client()("GET", "/api/p/status")).data.access, false);
+  it("Zugangspasswort bleibt erhalten", async () => {
+    assert.equal((await state()).accessPassword, ACCESS);
   });
 });

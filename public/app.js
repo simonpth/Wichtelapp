@@ -1,10 +1,10 @@
-// Teilnehmer-Seite: Zugangspasswort -> anlegen oder anmelden -> eigene Seite.
+// Teilnehmer-Seite. Startseite: links Zugangspasswort -> anlegen, rechts anmelden. Danach eigene Seite.
 // Alle Pfade relativ, damit die Seite auch unter einem Unterpfad (z. B. /wichtel/) läuft.
 const MAX_WISHES = 3;
 const MIN_PASSWORD_LENGTH = 6;
 
 const $ = (id) => document.getElementById(id);
-const views = ["access-view", "start-view", "me-view"];
+const views = ["start-view", "me-view"];
 let me = null;
 // Änderungen werden nacheinander gespeichert, damit schnelle Klicks nicht verloren gehen.
 let queue = Promise.resolve();
@@ -52,8 +52,8 @@ async function start() {
   try {
     const status = await api("GET", "api/p/status");
     if (status.loggedIn) return enterMe(await api("GET", "api/p/me"));
-    if (!status.access) return showView("access-view");
-    $("register-card").hidden = !status.registrationOpen;
+    $("access-step").hidden = !status.registrationOpen || status.access;
+    $("register-step").hidden = !status.registrationOpen || !status.access;
     $("register-closed").hidden = status.registrationOpen;
     showView("start-view");
   } catch (err) {
@@ -126,7 +126,6 @@ $("login-form").addEventListener("submit", async (e) => {
     $("login-form").reset();
     enterMe(data);
   } catch (err) {
-    if (err.status === 403) return start();
     showStatus("login-error", err.message);
   }
 });

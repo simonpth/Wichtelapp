@@ -23,11 +23,16 @@ const overviewTable = $("overview-table");
 const resultHeading = $("result-heading");
 const publicUrlText = $("public-url-text");
 const publicUrlLink = $("public-url");
+const accessForm = $("access-form");
+const accessInput = $("access-password");
+const accessMissing = $("access-missing");
+const accessStatus = $("access-status");
 
 // ---------- State ----------
 
-// Vom Server geliefert: { participants: [{id,name,wishes,excludes,hasPassword}], assignments: {giverId: receiverId}, publicUrl }
-const emptyState = () => ({ participants: [], assignments: {}, publicUrl: "" });
+// Vom Server geliefert: { participants: [{id,name,wishes,excludes,hasPassword}], assignments: {giverId: receiverId},
+//                        publicUrl, accessPassword }
+const emptyState = () => ({ participants: [], assignments: {}, publicUrl: "", accessPassword: null });
 let state = emptyState();
 let revealed = false; // Ziehungen erst auf Klick zeigen (falls die Admin-Person selbst mitwichtelt)
 let rows = new Map(); // id -> { wishInputs, boxes, resultCell, passwordNote, element }
@@ -131,6 +136,7 @@ function render() {
   publicUrlText.hidden = !state.publicUrl;
   publicUrlLink.href = state.publicUrl || "#";
   publicUrlLink.textContent = state.publicUrl;
+  renderAccess();
 
   // Zeilen nur neu aufbauen, wenn sich die Teilnehmerliste ändert. Sonst werden sie
   // aktualisiert, damit Cursor und ungespeicherte Eingaben erhalten bleiben.
@@ -153,6 +159,14 @@ function render() {
   resultHeading.hidden = !revealed;
   overviewTable.hidden = !revealed;
   renderOverview();
+}
+
+// Wie bei den Wünschen: eine laufende Eingabe nicht durch das automatische Neuladen überschreiben.
+function renderAccess() {
+  const saved = state.accessPassword ?? "";
+  accessMissing.hidden = Boolean(state.accessPassword);
+  if (accessInput.value === (accessInput.dataset.saved ?? "")) accessInput.value = saved;
+  accessInput.dataset.saved = saved;
 }
 
 function buildRow(p) {
@@ -331,6 +345,18 @@ async function toggleExclusion(giverId, receiverId, checked) {
   }));
 }
 
+async function saveAccessPassword(entered) {
+  accessStatus.hidden = true;
+  const password = entered.trim();
+  if (password === (state.accessPassword ?? "")) return;
+  if (state.accessPassword && !confirm(
+    "Zugangspasswort ändern? Wer noch nicht angemeldet ist, braucht dann das neue Passwort."
+  )) return;
+  applyState(await api("PUT", "/api/access-password", { password }));
+  accessStatus.textContent = "Gespeichert. Gib das neue Zugangspasswort an alle weiter.";
+  accessStatus.hidden = false;
+}
+
 async function draw() {
   if (hasDraw() && !confirm("Es gibt bereits eine Auslosung. Neu auslosen?")) return;
   revealed = false;
@@ -353,6 +379,9 @@ function showLogin(message = "") {
   rowSignature = "";
   rows = new Map();
   tbody.replaceChildren();
+  accessInput.value = "";
+  accessInput.dataset.saved = "";
+  accessStatus.hidden = true;
   overviewBody.replaceChildren();
   loginError.textContent = message;
   loginError.hidden = !message;
@@ -393,6 +422,11 @@ addForm.addEventListener("submit", (e) => {
   e.preventDefault();
   const entered = newName.value;
   run(() => addParticipant(entered));
+});
+accessForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const entered = accessInput.value;
+  run(() => saveAccessPassword(entered));
 });
 drawBtn.addEventListener("click", () => run(draw));
 clearBtn.addEventListener("click", () => run(clearDrawAction));

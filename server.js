@@ -20,8 +20,6 @@ const PUBLIC_PORT = Number(process.env.PUBLIC_PORT || 3001);
 // Der Admin-Port ist ohne weitere Angabe nur lokal erreichbar. Im Container setzt das Dockerfile 0.0.0.0.
 const ADMIN_HOST = process.env.ADMIN_HOST || "127.0.0.1";
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "";
-// Gemeinsames Zugangspasswort, das alle Teilnehmer von der Organisation bekommen.
-const ACCESS_PASSWORD = process.env.ACCESS_PASSWORD || "";
 // Öffentliche Adresse, z. B. https://wichtel.deine-domain.de (wird in der Admin-Konsole angezeigt).
 const PUBLIC_URL = (process.env.PUBLIC_URL || "").replace(/\/+$/, "");
 
@@ -38,14 +36,6 @@ const LOGIN_BLOCK_MS = 1000;
 
 if (ADMIN_PASSWORD.length < 8) {
   console.error("Fehler: ADMIN_PASSWORD ist nicht gesetzt oder kürzer als 8 Zeichen.");
-  process.exit(1);
-}
-if (ACCESS_PASSWORD.length < MIN_PASSWORD_LENGTH) {
-  console.error(`Fehler: ACCESS_PASSWORD ist nicht gesetzt oder kürzer als ${MIN_PASSWORD_LENGTH} Zeichen.`);
-  process.exit(1);
-}
-if (ACCESS_PASSWORD === ADMIN_PASSWORD) {
-  console.error("Fehler: ACCESS_PASSWORD muss sich von ADMIN_PASSWORD unterscheiden.");
   process.exit(1);
 }
 
@@ -94,13 +84,21 @@ db.exec(`
 
 db.prepare("DELETE FROM participant_sessions WHERE expires_at <= ?").run(Date.now());
 
+const getSetting = (key) =>
+  db.prepare("SELECT value FROM settings WHERE key = ?").get(key)?.value ?? null;
+const setSetting = (key, value) =>
+  db.prepare(
+    "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value"
+  ).run(key, value);
+
 // Geheimer Schlüssel für das Zugangs-Cookie. Bleibt über Neustarts erhalten.
-let secretRow = db.prepare("SELECT value FROM settings WHERE key = 'secret'").get();
-if (!secretRow) {
-  secretRow = { value: crypto.randomBytes(32).toString("hex") };
-  db.prepare("INSERT INTO settings (key, value) VALUES ('secret', ?)").run(secretRow.value);
-}
-const SECRET = secretRow.value;
+if (!getSetting("secret")) setSetting("secret", crypto.randomBytes(32).toString("hex"));
+const SECRET = getSetting("secret");
+
+// Gemeinsames Zugangspasswort, das alle Teilnehmer von der Organisation bekommen. Wird in der
+// Admin-Konsole festgelegt und dort auch angezeigt, deshalb im Klartext (alle Teilnehmer kennen es).
+// Solange keins gesetzt ist, kann sich niemand anlegen oder anmelden.
+let accessPassword = getSetting("access_password");
 
 const stmt = {
   allParticipants: db.prepare(
@@ -170,7 +168,7 @@ function loadState() {
     assignments[row.giver_id] = row.receiver_id;
   }
 
-  return { participants, assignments, publicUrl: PUBLIC_URL };
+  return { participants, assignments, publicUrl: PUBLIC_URL, accessPassword };
 }
 
 function clearDraw() {
@@ -347,11 +345,11 @@ function isAdmin(req) {
 
 // Zugangs-Cookie: abgeleitet vom Zugangspasswort. Ändert sich das Passwort, wird es ungültig.
 const accessCookieValue = () =>
-  crypto.createHmac("sha256", SECRET).update(`access\0${ACCESS_PASSWORD}`).digest("hex");
+  crypto.createHmac("sha256", SECRET).update(`access\0${accessPassword}`).digest("hex");
 
 function hasAccess(req) {
   const value = getCookie(req, "wichtel_access");
-  return Boolean(value) && safeEqual(value, accessCookieValue());
+  return Boolean(accessPassword && value) && safeEqual(value, accessCookieValue());
 }
 
 function requireAccess(req) {
@@ -573,8 +571,11 @@ async function handleParticipantApi(req, res, pathname) {
 
   if (route === "POST /api/p/access") {
     const body = await readJson(req);
+    if (!accessPassword) {
+      throw new HttpError(423, "Die Anmeldung ist noch nicht freigeschaltet. Bitte wende dich an die Organisation.");
+    }
     assertNotBlocked("access");
-    if (!safeEqual(body.password, ACCESS_PASSWORD)) {
+    if (!safeEqual(body.password, accessPassword)) {
       block("access");
       throw new HttpError(401, "Falsches Zugangspasswort.");
     }
@@ -604,9 +605,9 @@ async function handleParticipantApi(req, res, pathname) {
     });
   }
 
+  // Anmelden braucht kein Zugangspasswort: Name und eigenes Passwort reichen.
   if (route === "POST /api/p/login") {
     const body = await readJson(req);
-    requireAccess(req);
     const name = typeof body.name === "string" ? body.name.trim() : "";
     const p = name ? findByName(name) : undefined;
     const key = `login:${p ? p.id : nameKey(name)}`;
@@ -702,6 +703,21 @@ async function handleApi(req, res, pathname) {
   requireAdmin(req);
 
   if (pathname === "/api/state" && method === "GET") {
+    return sendJson(res, 200, loadState());
+  }
+
+  // Zugangspasswort setzen oder ändern. Wer schon angemeldet ist, bleibt angemeldet,
+  // alle anderen brauchen das neue Passwort.
+  if (pathname === "/api/access-password" && method === "PUT") {
+    const body = await readJson(req);
+    const password = typeof body.password === "string" ? body.password.trim() : "";
+    cleanPassword(password);
+    if (safeEqual(password, ADMIN_PASSWORD)) {
+      throw new HttpError(400, "Das Zugangspasswort muss sich vom Admin-Passwort unterscheiden.");
+    }
+    setSetting("access_password", password);
+    accessPassword = password;
+    blockedUntil.delete("access");
     return sendJson(res, 200, loadState());
   }
 
