@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Wichtel-Admin</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="admin.css">
+</head>
+<body>
+  <header class="admin-header">
+    <h1>🎁 Wichtel-Admin</h1>
+    <button id="logout-btn" type="button" class="secondary small" hidden>Abmelden</button>
+  </header>
+
+  <main class="wide">
+    <!-- Login -->
+    <section id="login-section" class="card narrow">
+      <h2>Anmelden</h2>
+      <form id="login-form">
+        <div class="stack">
+          <input id="login-password" type="password" placeholder="Passwort" autocomplete="current-password" required>
+          <button type="submit">Anmelden</button>
+        </div>
+      </form>
+      <p id="login-error" class="error" hidden></p>
+    </section>
+
+    <!-- Admin-Bereich -->
+    <div id="admin-section" hidden>
+      <div class="budget-hint" role="note">
+        💶 <strong>Hinweis zum Betrag:</strong> Der maximale Betrag liegt bei <strong>±15 €</strong>.
+      </div>
+
+      <p id="global-error" class="error" hidden></p>
+
+      <section class="card">
+        <h2>Teilnehmer</h2>
+        <form id="add-form" class="row">
+          <input id="new-name" type="text" placeholder="Name der Person" maxlength="40" autocomplete="off">
+          <button type="submit">Hinzufügen</button>
+        </form>
+        <p id="add-error" class="error" hidden></p>
+        <p id="empty-hint" class="muted">Noch keine Teilnehmer.</p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Wünsche (max. 3)</th>
+                <th>Darf nicht beschenken</th>
+                <th>Beschenkt</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="participant-rows"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Auslosung</h2>
+        <p id="status" class="muted"></p>
+        <div class="row">
+          <button id="draw-btn" type="button">Auslosen</button>
+          <button id="clear-btn" type="button" class="secondary">Auslosung löschen</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Übersicht aller Ziehungen</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Schenkt</th>
+                <th>Beschenkt</th>
+                <th>Wünsche des Beschenkten</th>
+              </tr>
+            </thead>
+            <tbody id="overview-rows"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script type="module" src="admin.js"></script>
+</body>
+</html>

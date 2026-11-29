@@ -1,0 +1,11 @@
+services:
+  wichtel:
+    build: .
+    image: wichtel-app:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:3000"  # Nur vom Pi selbst erreichbar (kein Zugriff aus dem Netz)
+    env_file:
+      - .env                  # enthält ADMIN_PASSWORD
+    volumes:
+      - ./data:/data          # SQLite-Datenbank (wichtel.db)
