@@ -1,15 +1,22 @@
 # Wichtel-Auslosung
 
-Selbst gehostete Wichtel-Auslosung mit Ausschlüssen (z. B. Paare oder Ehepartner). Läuft auf einem Linux-Server (VM) in Docker. Jede Teilnehmerin und jeder Teilnehmer bekommt einen persönlichen Link, über den sie Wünsche und Ausschlüsse eintragen und die eigene Ziehung sehen.
+Selbst gehostete Wichtel-Auslosung mit Ausschlüssen (z. B. Paare oder Ehepartner). Läuft auf einem Linux-Server (VM) in Docker.
+
+Ablauf:
+
+1. Die Organisation gibt allen die Adresse und ein gemeinsames **Zugangspasswort**. Ohne das geht nichts.
+2. Jede Person legt sich selbst an: Name, bis zu 3 Wünsche und ein **eigenes Passwort**.
+3. Mit Name und eigenem Passwort kommt sie später wieder auf ihre Seite und kann Wünsche und Ausschlüsse ändern.
+4. Die Organisation lost in der Admin-Konsole aus. Danach sieht jede Person, wen sie beschenkt, samt deren Wünschen. Die eigenen Wünsche bleiben änderbar.
+5. Passwort vergessen? Die Organisation setzt es in der Admin-Konsole zurück und gibt das neue weiter.
 
 ## Struktur
 
 | Datei | Zweck |
 |---|---|
 | `server.js` | Node.js-Server: API, Login, Auslosung, SQLite-Datenbank, Auslieferung der Seiten. Keine Abhängigkeiten. |
-| `public/me.html`, `me.js` | Persönliche Seite für Teilnehmer (`/me/<token>`) |
+| `public/index.html`, `app.js` | Teilnehmer-Seite auf `/`: Zugang, Anlegen, Anmelden, eigene Seite |
 | `public/admin.html`, `admin.js` | Admin-Konsole (`/admin`, nur über SSH-Tunnel) |
-| `public/index.html` | Hinweisseite auf `/` |
 | `Caddyfile` | Öffentlicher Zugang: HTTPS und Weiterleitung an den Teilnehmer-Port |
 | `Dockerfile`, `docker-compose.yml` | Container für den Server und Caddy |
 | `test/app.test.mjs` | Tests für den Server |
@@ -17,15 +24,16 @@ Selbst gehostete Wichtel-Auslosung mit Ausschlüssen (z. B. Paare oder Ehepartne
 
 ## Funktionen
 
-- Teilnehmerliste, pro Person bis zu 3 Wünsche
-- Pro Person „Darf nicht beschenken“ (einseitig gemeint)
-- Persönlicher Link pro Teilnehmer: Wünsche und Ausschlüsse eintragen, nach der Auslosung die eigene Ziehung sehen
-- Nach der Auslosung sind Ausschlüsse für Teilnehmer gesperrt. Nur die Admin-Konsole kann sie dann noch ändern.
+- Gemeinsames Zugangspasswort für alle, danach legt sich jede Person selbst an
+- Eigenes Passwort pro Person, Anmeldung mit Name und Passwort (bleibt 60 Tage angemeldet, auch über Neustarts)
+- Pro Person bis zu 3 Wünsche und „Darf nicht beschenken“ (einseitig gemeint)
+- Nach der Auslosung: eigene Ziehung mit deren Wünschen sehen, eigene Wünsche weiter ändern
+- Nach der Auslosung sind Anlegen und Ausschlüsse für Teilnehmer gesperrt. Nur die Admin-Konsole kann Ausschlüsse dann noch ändern.
+- Admin-Konsole: Passwort einer Person zurücksetzen (meldet sie überall ab) oder jemanden selbst anlegen
 - Auslosung mit garantierter Gültigkeit (niemand zieht sich selbst, keine ausgeschlossene Person, jede Person beschenkt und wird genau einmal beschenkt)
 - Ist keine Auslosung möglich, nennt die Meldung die betroffenen Personen
 - Admin-Konsole mit Passwort-Login. Ziehungen werden erst auf Klick angezeigt
 - Warnung, bevor eine Änderung die vorhandene Auslosung löscht
-- Neuer persönlicher Link pro Person, falls ein Link in falsche Hände geraten ist
 - Gleichzeitige Änderungen werden erkannt, statt sich gegenseitig zu überschreiben
 - Hinweis auf den maximalen Betrag von ±15 €
 
@@ -33,7 +41,7 @@ Selbst gehostete Wichtel-Auslosung mit Ausschlüssen (z. B. Paare oder Ehepartne
 
 | Wer | Wie | Erreichbar über |
 |---|---|---|
-| Teilnehmer | persönlicher Link `https://<domain>/me/<token>` | Internet, HTTPS über Caddy |
+| Teilnehmer | `https://<domain>/` mit Zugangspasswort, dann Name und eigenes Passwort | Internet, HTTPS über Caddy |
 | Admin | `http://localhost:8080/admin` auf dem Server | nur per SSH-Tunnel |
 
 Die App hat zwei getrennte Ports. Port `3001` liefert ausschließlich die Teilnehmer-Seiten, nur dorthin leitet Caddy weiter. Port `3000` mit der Admin-Konsole ist in Docker nur an `127.0.0.1:8080` des Servers gebunden.
@@ -43,19 +51,23 @@ Die App hat zwei getrennte Ports. Port `3001` liefert ausschließlich die Teilne
 Die vollständige Schritt-für-Schritt-Anleitung steht in [ANLEITUNG.md](ANLEITUNG.md). Kurzfassung auf einer VM mit Docker, wenn die Domain schon auf den Server zeigt und die Ports 80 und 443 offen sind:
 
 ```bash
-cp .env.example .env      # ADMIN_PASSWORD und DOMAIN eintragen
+git clone https://github.com/simonpth/Wichtelapp.git ~/Wichtelapp
+cd ~/Wichtelapp
+cp .env.example .env      # ADMIN_PASSWORD, ACCESS_PASSWORD und DOMAIN eintragen
 docker compose up -d --build
 ```
+
+Update: `git pull && docker compose up -d --build`.
 
 ## Lokal ausprobieren
 
 Mit Node.js 22.13 oder neuer, ohne Docker:
 
 ```bash
-ADMIN_PASSWORD=zum-testen-123 node server.js
+ADMIN_PASSWORD=zum-testen-123 ACCESS_PASSWORD=zugang-123 node server.js
 ```
 
-Admin-Konsole: `http://localhost:3000/admin`. Teilnehmer-Links laufen lokal auf demselben Port.
+Admin-Konsole: `http://localhost:3000/admin`, Teilnehmer-Seite: `http://localhost:3001/`.
 
 Tests:
 
@@ -73,9 +85,9 @@ ssh -L 8080:127.0.0.1:8080 <benutzer>@<server-ip>
 
 Dann im Browser auf dem Laptop `http://localhost:8080/admin` öffnen, solange der Tunnel läuft.
 
-## Links verteilen
+## Teilnehmer einladen
 
-In der Admin-Konsole bei jedem Teilnehmer auf **Link kopieren** klicken und den Link verschicken. Den Link nur an die jeweilige Person geben, denn wer ihn kennt, kann die Wünsche ändern und die eigene Ziehung sehen.
+Schick allen die Adresse `https://<domain>/` und das Zugangspasswort aus der `.env`. Wer kein Handy hat, den kannst du in der Admin-Konsole selbst anlegen. Das Passwort für diese Person wird dann einmal angezeigt.
 
 ## Betrieb
 
@@ -83,15 +95,16 @@ Befehle, Sicherung, Wiederherstellung, Updates und Fehlersuche stehen in [ANLEIT
 
 ## Anpassen
 
-- Betrag: Hinweistext „±15 €“ in `public/admin.html` und `public/me.html`
-- Anzahl Wünsche: `MAX_WISHES` in `server.js`, `public/me.js` und `public/admin.js`
+- Betrag: Hinweistext „±15 €“ in `public/admin.html` und `public/index.html`
+- Anzahl Wünsche: `MAX_WISHES` in `server.js`, `public/app.js` und `public/admin.js` (und die Eingabefelder in `public/index.html`)
 - Die Admin-Sitzung läuft nach 12 Stunden ab. Ein Neustart des Containers meldet ebenfalls ab.
 
 ## Sicherheit
 
 - Die Admin-Konsole ist nicht aus dem Internet erreichbar und zusätzlich durch das Passwort geschützt.
-- Die Teilnehmer-Links sind geheime Links. Wer sie kennt, handelt als diese Person. Der Token hat 256 Bit und ist nicht erratbar.
-- Nach einem falschen Passwort sind Anmeldungen für eine Sekunde gesperrt.
+- Ohne Zugangspasswort lässt sich niemand anlegen oder anmelden. Das Zugangspasswort kennen alle Teilnehmer, es ersetzt also nicht die eigenen Passwörter.
+- Eigene Passwörter werden nur als scrypt-Hash gespeichert. Auch die Organisation kann sie nicht lesen, nur zurücksetzen.
+- Nach einem falschen Passwort ist dieselbe Anmeldung für eine Sekunde gesperrt (Zugang, pro Person, Admin).
 - Teilnehmer-Daten liegen unverschlüsselt in der SQLite-Datei auf dem Server. Wer Zugriff auf die VM hat, kann sie lesen.
-- Das Passwort steht nur in `.env`, die Datei steht in `.gitignore`.
+- Admin- und Zugangspasswort stehen nur in `.env`, die Datei steht in `.gitignore`.
 - Regelmäßige Updates der VM (`apt upgrade`) gehören dazu, weil die VM öffentlich erreichbar ist.

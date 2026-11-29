@@ -1,9 +1,9 @@
+// Teilnehmer-Seite: Zugangspasswort -> anlegen oder anmelden -> eigene Seite.
 const MAX_WISHES = 3;
-
-// Der Token steht am Ende des Pfads: /me/<token>
-const token = location.pathname.split("/").filter(Boolean).pop();
+const MIN_PASSWORD_LENGTH = 6;
 
 const $ = (id) => document.getElementById(id);
+const views = ["access-view", "start-view", "me-view"];
 let me = null;
 // Änderungen werden nacheinander gespeichert, damit schnelle Klicks nicht verloren gehen.
 let queue = Promise.resolve();
@@ -36,6 +36,108 @@ function showStatus(id, message) {
   $(id).hidden = !message;
 }
 
+function showView(id) {
+  for (const v of views) $(v).hidden = v !== id;
+  $("logout-btn").hidden = id !== "me-view";
+}
+
+const readWishes = (prefix) =>
+  Array.from({ length: MAX_WISHES }, (_, i) => $(`${prefix}${i}`).value.trim()).filter(Boolean);
+
+// ---------- Ablauf ----------
+
+// Fragt den Server, wo die Person gerade steht, und zeigt den passenden Schritt.
+async function start() {
+  try {
+    const status = await api("GET", "/api/p/status");
+    if (status.loggedIn) return enterMe(await api("GET", "/api/p/me"));
+    if (!status.access) return showView("access-view");
+    $("register-card").hidden = !status.registrationOpen;
+    $("register-closed").hidden = status.registrationOpen;
+    showView("start-view");
+  } catch (err) {
+    showStatus("load-error", err.message);
+  }
+}
+
+function enterMe(data) {
+  me = data;
+  showStatus("load-error", "");
+  renderWishes();
+  renderResult();
+  renderExcludes();
+  showView("me-view");
+}
+
+// Sitzung abgelaufen oder Passwort zurückgesetzt: zurück zum Anfang.
+function handleAuthError(err) {
+  if (err.status !== 401) return false;
+  me = null;
+  start();
+  return true;
+}
+
+$("access-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  showStatus("access-error", "");
+  try {
+    await api("POST", "/api/p/access", { password: $("access-password").value });
+    $("access-password").value = "";
+    await start();
+  } catch (err) {
+    showStatus("access-error", err.message);
+  }
+});
+
+$("register-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  showStatus("register-error", "");
+  const password = $("register-password").value;
+  if (password.length < MIN_PASSWORD_LENGTH) {
+    return showStatus("register-error", `Das Passwort muss mindestens ${MIN_PASSWORD_LENGTH} Zeichen haben.`);
+  }
+  if (password !== $("register-password2").value) {
+    return showStatus("register-error", "Die beiden Passwörter stimmen nicht überein.");
+  }
+  try {
+    const data = await api("POST", "/api/p/register", {
+      name: $("register-name").value,
+      wishes: readWishes("register-wish-"),
+      password,
+    });
+    $("register-form").reset();
+    enterMe(data);
+  } catch (err) {
+    if (err.status === 403) return start(); // Zugang abgelaufen
+    showStatus("register-error", err.message);
+    if (err.status === 423) start(); // inzwischen ausgelost
+  }
+});
+
+$("login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  showStatus("login-error", "");
+  try {
+    const data = await api("POST", "/api/p/login", {
+      name: $("login-name").value,
+      password: $("login-password").value,
+    });
+    $("login-form").reset();
+    enterMe(data);
+  } catch (err) {
+    if (err.status === 403) return start();
+    showStatus("login-error", err.message);
+  }
+});
+
+$("logout-btn").addEventListener("click", async () => {
+  await api("POST", "/api/p/logout").catch(() => {});
+  me = null;
+  start();
+});
+
+// ---------- Eigene Seite ----------
+
 // Überschreibt die Eingabefelder. Nur nach dem Laden und nach dem Speichern der Wünsche
 // aufrufen, sonst gehen noch nicht gespeicherte Eingaben verloren.
 function renderWishes() {
@@ -46,9 +148,8 @@ function renderWishes() {
 
 function renderResult() {
   $("greeting").textContent = `Hallo ${me.name}!`;
-
-  // Ziehung (nur wenn die Auslosung schon gelaufen ist)
   $("result-card").hidden = !me.target;
+  $("waiting-card").hidden = Boolean(me.target);
   if (me.target) {
     $("target-name").textContent = me.target.name;
     const wishes = me.target.wishes.length ? me.target.wishes : ["Keine Wünsche angegeben."];
@@ -81,16 +182,16 @@ function renderExcludes() {
 
 function saveWishes(event) {
   event.preventDefault();
-  const wishes = Array.from({ length: MAX_WISHES }, (_, i) => $(`wish-${i}`).value.trim())
-    .filter(Boolean);
+  const wishes = readWishes("wish-");
 
   queue = queue.then(async () => {
     try {
-      me = await api("PUT", `/api/me/${token}/wishes`, { wishes, previous: me.wishes });
+      me = await api("PUT", "/api/p/me/wishes", { wishes, previous: me.wishes });
       renderWishes();
       renderResult();
       showStatus("wish-status", "Gespeichert.");
     } catch (err) {
+      if (handleAuthError(err)) return;
       if (err.status !== 409) return showStatus("wish-status", err.message);
       // Eingaben stehen lassen. Erneutes Speichern überschreibt dann bewusst.
       await reload();
@@ -108,12 +209,13 @@ function saveExcludes(otherId, checked) {
     else excludes.delete(otherId);
 
     try {
-      me = await api("PUT", `/api/me/${token}/excludes`, {
+      me = await api("PUT", "/api/p/me/excludes", {
         excludes: [...excludes],
         previous: me.excludes,
       });
       showStatus("exclude-status", "");
     } catch (err) {
+      if (handleAuthError(err)) return;
       await reload();
       showStatus("exclude-status", err.message);
       renderExcludes(); // Häkchen mit dem Serverstand abgleichen
@@ -124,23 +226,11 @@ function saveExcludes(otherId, checked) {
 // Serverstand neu holen, ohne die Wunschfelder anzufassen.
 async function reload() {
   try {
-    me = await api("GET", `/api/me/${token}`);
+    me = await api("GET", "/api/p/me");
     renderResult();
     renderExcludes();
   } catch (err) {
-    showStatus("load-error", err.message);
-  }
-}
-
-async function load() {
-  try {
-    me = await api("GET", `/api/me/${token}`);
-    renderWishes();
-    renderResult();
-    renderExcludes();
-    $("content").hidden = false;
-  } catch (err) {
-    showStatus("load-error", err.message);
+    if (!handleAuthError(err)) showStatus("load-error", err.message);
   }
 }
 
@@ -150,4 +240,5 @@ $("wish-form").addEventListener("input", () => showStatus("wish-status", ""));
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && me) queue = queue.then(reload);
 });
-load();
+
+start();

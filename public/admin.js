@@ -21,14 +21,16 @@ const clearBtn = $("clear-btn");
 const revealBtn = $("reveal-btn");
 const overviewTable = $("overview-table");
 const resultHeading = $("result-heading");
+const publicUrlText = $("public-url-text");
+const publicUrlLink = $("public-url");
 
 // ---------- State ----------
 
-// Vom Server geliefert: { participants: [{id,name,wishes,excludes,token}], assignments: {giverId: receiverId}, publicUrl }
+// Vom Server geliefert: { participants: [{id,name,wishes,excludes,hasPassword}], assignments: {giverId: receiverId}, publicUrl }
 const emptyState = () => ({ participants: [], assignments: {}, publicUrl: "" });
 let state = emptyState();
 let revealed = false; // Ziehungen erst auf Klick zeigen (falls die Admin-Person selbst mitwichtelt)
-let rows = new Map(); // id -> { wishInputs, boxes, resultCell, element }
+let rows = new Map(); // id -> { wishInputs, boxes, resultCell, passwordNote, element }
 let rowSignature = "";
 let queue = Promise.resolve(); // Aktionen nacheinander ausführen
 const REFRESH_MS = 15000;
@@ -126,6 +128,9 @@ function confirmDrawLoss() {
 
 function render() {
   emptyHint.hidden = state.participants.length > 0;
+  publicUrlText.hidden = !state.publicUrl;
+  publicUrlLink.href = state.publicUrl || "#";
+  publicUrlLink.textContent = state.publicUrl;
 
   // Zeilen nur neu aufbauen, wenn sich die Teilnehmerliste ändert. Sonst werden sie
   // aktualisiert, damit Cursor und ungespeicherte Eingaben erhalten bleiben.
@@ -180,13 +185,14 @@ function buildRow(p) {
     });
 
   const resultCell = el("td");
+  const passwordNote = el("div", { class: "password-note", text: "kein Passwort" });
   const button = (text, onclick) =>
     el("button", { type: "button", class: "secondary small", text, onclick });
 
   const element = el(
     "tr",
     {},
-    el("td", {}, el("strong", { text: p.name })),
+    el("td", {}, el("strong", { text: p.name }), passwordNote),
     el("td", {}, ...wishInputs),
     el(
       "td",
@@ -202,14 +208,13 @@ function buildRow(p) {
       el(
         "div",
         { class: "actions" },
-        button("Link kopieren", () => copyLink(p.id)),
-        button("Neuer Link", () => run(() => renewLink(p.id))),
+        button("Passwort zurücksetzen", () => run(() => resetPassword(p.id))),
         button("Entfernen", () => run(() => removeParticipant(p.id)))
       )
     )
   );
 
-  return { element, wishInputs, boxes, resultCell };
+  return { element, wishInputs, boxes, resultCell, passwordNote };
 }
 
 function updateRow(p) {
@@ -221,6 +226,7 @@ function updateRow(p) {
     if (input.value !== value) input.value = value;
   });
   for (const [id, box] of row.boxes) box.checked = p.excludes.includes(id);
+  row.passwordNote.hidden = p.hasPassword;
 
   const receiverId = state.assignments[p.id];
   row.resultCell.textContent = receiverId ? nameOf(receiverId) : "–";
@@ -262,9 +268,11 @@ async function addParticipant(entered) {
   }
   if (!confirmDrawLoss()) return;
   try {
-    applyState(await api("POST", "/api/participants", { name }));
+    const { password, ...newState } = await api("POST", "/api/participants", { name });
+    applyState(newState);
     // Inzwischen neu Getipptes stehen lassen.
     if (newName.value === entered) newName.value = "";
+    showPassword(name, password);
   } catch (err) {
     if (err.status === 401) throw err;
     addError.textContent = err.message;
@@ -272,23 +280,17 @@ async function addParticipant(entered) {
   }
 }
 
-// Link für die Teilnehmerin / den Teilnehmer. Die öffentliche Adresse kommt vom Server (PUBLIC_URL).
-async function copyLink(id) {
-  const p = findParticipant(id);
-  const base = state.publicUrl || location.origin;
-  const url = `${base}/me/${p.token}`;
-  try {
-    await navigator.clipboard.writeText(url);
-    alert(`Link für ${p.name} kopiert:\n${url}`);
-  } catch {
-    prompt(`Link für ${p.name}:`, url);
-  }
+// Das Passwort wird nur dieses eine Mal angezeigt (im Eingabefeld, damit man es kopieren kann).
+function showPassword(name, password) {
+  prompt(`Passwort für „${name}“. Bitte kopieren und der Person geben, es wird nur jetzt angezeigt:`, password);
 }
 
-async function renewLink(id) {
-  if (!confirm(`Neuen Link für „${nameOf(id)}“ erzeugen? Der bisherige Link funktioniert dann nicht mehr.`)) return;
-  applyState(await api("POST", `/api/participants/${id}/token`));
-  alert("Neuer Link erzeugt. Bitte kopieren und weitergeben.");
+async function resetPassword(id) {
+  const name = nameOf(id);
+  if (!confirm(`Passwort von „${name}“ zurücksetzen? Das bisherige Passwort funktioniert dann nicht mehr. Wünsche und Auslosung bleiben erhalten.`)) return;
+  const { password, ...newState } = await api("POST", `/api/participants/${id}/password`);
+  applyState(newState);
+  showPassword(name, password);
 }
 
 async function removeParticipant(id) {

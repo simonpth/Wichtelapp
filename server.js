@@ -20,18 +20,32 @@ const PUBLIC_PORT = Number(process.env.PUBLIC_PORT || 3001);
 // Der Admin-Port ist ohne weitere Angabe nur lokal erreichbar. Im Container setzt das Dockerfile 0.0.0.0.
 const ADMIN_HOST = process.env.ADMIN_HOST || "127.0.0.1";
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "";
-// Öffentliche Adresse, z. B. https://wichtel.deine-domain.de (für die Teilnehmer-Links in der Admin-Konsole).
+// Gemeinsames Zugangspasswort, das alle Teilnehmer von der Organisation bekommen.
+const ACCESS_PASSWORD = process.env.ACCESS_PASSWORD || "";
+// Öffentliche Adresse, z. B. https://wichtel.deine-domain.de (wird in der Admin-Konsole angezeigt).
 const PUBLIC_URL = (process.env.PUBLIC_URL || "").replace(/\/+$/, "");
 
 const MAX_WISHES = 3;
 const MAX_NAME_LENGTH = 40;
 const MAX_WISH_LENGTH = 100;
+const MIN_PASSWORD_LENGTH = 6;
+const MAX_PASSWORD_LENGTH = 200;
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+// Teilnehmer bleiben bis nach Weihnachten angemeldet.
+const PARTICIPANT_TTL_MS = 60 * 24 * 60 * 60 * 1000;
 const MAX_BODY_BYTES = 64 * 1024;
 const LOGIN_BLOCK_MS = 1000;
 
 if (ADMIN_PASSWORD.length < 8) {
   console.error("Fehler: ADMIN_PASSWORD ist nicht gesetzt oder kürzer als 8 Zeichen.");
+  process.exit(1);
+}
+if (ACCESS_PASSWORD.length < MIN_PASSWORD_LENGTH) {
+  console.error(`Fehler: ACCESS_PASSWORD ist nicht gesetzt oder kürzer als ${MIN_PASSWORD_LENGTH} Zeichen.`);
+  process.exit(1);
+}
+if (ACCESS_PASSWORD === ADMIN_PASSWORD) {
+  console.error("Fehler: ACCESS_PASSWORD muss sich von ADMIN_PASSWORD unterscheiden.");
   process.exit(1);
 }
 
@@ -44,10 +58,11 @@ db.exec(`
   PRAGMA foreign_keys = ON;
 
   CREATE TABLE IF NOT EXISTS participants (
-    id         TEXT PRIMARY KEY,
-    name       TEXT NOT NULL CHECK (length(trim(name)) BETWEEN 1 AND ${MAX_NAME_LENGTH}),
-    wishes     TEXT NOT NULL DEFAULT '[]',
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    id            TEXT PRIMARY KEY,
+    name          TEXT NOT NULL CHECK (length(trim(name)) BETWEEN 1 AND ${MAX_NAME_LENGTH}),
+    wishes        TEXT NOT NULL DEFAULT '[]',
+    password_hash TEXT,
+    created_at    TEXT NOT NULL DEFAULT (datetime('now'))
   );
   CREATE UNIQUE INDEX IF NOT EXISTS participants_name_key
     ON participants (name COLLATE NOCASE);
@@ -63,24 +78,36 @@ db.exec(`
     giver_id    TEXT PRIMARY KEY REFERENCES participants(id) ON DELETE CASCADE,
     receiver_id TEXT NOT NULL UNIQUE REFERENCES participants(id) ON DELETE CASCADE
   );
+
+  -- Anmeldungen der Teilnehmer. Gespeichert wird nur der Hash des Cookie-Werts.
+  CREATE TABLE IF NOT EXISTS participant_sessions (
+    token_hash     TEXT PRIMARY KEY,
+    participant_id TEXT NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
+    expires_at     INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
 `);
 
-// Migration: persönlicher Token pro Teilnehmer (für den Link der Person).
-const participantColumns = db.prepare("PRAGMA table_info(participants)").all().map((c) => c.name);
-if (!participantColumns.includes("token")) {
-  db.exec("ALTER TABLE participants ADD COLUMN token TEXT");
+db.prepare("DELETE FROM participant_sessions WHERE expires_at <= ?").run(Date.now());
+
+// Geheimer Schlüssel für das Zugangs-Cookie. Bleibt über Neustarts erhalten.
+let secretRow = db.prepare("SELECT value FROM settings WHERE key = 'secret'").get();
+if (!secretRow) {
+  secretRow = { value: crypto.randomBytes(32).toString("hex") };
+  db.prepare("INSERT INTO settings (key, value) VALUES ('secret', ?)").run(secretRow.value);
 }
-db.exec("CREATE UNIQUE INDEX IF NOT EXISTS participants_token_key ON participants (token)");
-for (const row of db.prepare("SELECT id FROM participants WHERE token IS NULL").all()) {
-  db.prepare("UPDATE participants SET token = ? WHERE id = ?").run(newToken(), row.id);
-}
+const SECRET = secretRow.value;
 
 const stmt = {
   allParticipants: db.prepare(
-    "SELECT id, name, wishes, token FROM participants ORDER BY name COLLATE NOCASE"
+    "SELECT id, name, wishes, password_hash IS NOT NULL AS has_password " +
+    "FROM participants ORDER BY name COLLATE NOCASE"
   ),
-  participantByToken: db.prepare("SELECT id, name, wishes FROM participants WHERE token = ?"),
-  updateToken: db.prepare("UPDATE participants SET token = ? WHERE id = ?"),
+  loginCandidates: db.prepare("SELECT id, name, password_hash FROM participants"),
   participantRow: db.prepare("SELECT name, wishes FROM participants WHERE id = ?"),
   excludesOf: db.prepare("SELECT receiver_id FROM exclusions WHERE giver_id = ?"),
   assignmentOf: db.prepare("SELECT receiver_id FROM assignments WHERE giver_id = ?"),
@@ -88,13 +115,26 @@ const stmt = {
   allExclusions: db.prepare("SELECT giver_id, receiver_id FROM exclusions"),
   allAssignments: db.prepare("SELECT giver_id, receiver_id FROM assignments"),
   participantById: db.prepare("SELECT id FROM participants WHERE id = ?"),
-  insertParticipant: db.prepare("INSERT INTO participants (id, name, token) VALUES (?, ?, ?)"),
+  insertParticipant: db.prepare(
+    "INSERT INTO participants (id, name, wishes, password_hash) VALUES (?, ?, ?, ?)"
+  ),
   deleteParticipant: db.prepare("DELETE FROM participants WHERE id = ?"),
   updateWishes: db.prepare("UPDATE participants SET wishes = ? WHERE id = ?"),
+  updatePassword: db.prepare("UPDATE participants SET password_hash = ? WHERE id = ?"),
   deleteExclusionsOf: db.prepare("DELETE FROM exclusions WHERE giver_id = ?"),
   insertExclusion: db.prepare("INSERT INTO exclusions (giver_id, receiver_id) VALUES (?, ?)"),
   clearAssignments: db.prepare("DELETE FROM assignments"),
   insertAssignment: db.prepare("INSERT INTO assignments (giver_id, receiver_id) VALUES (?, ?)"),
+  insertSession: db.prepare(
+    "INSERT INTO participant_sessions (token_hash, participant_id, expires_at) VALUES (?, ?, ?)"
+  ),
+  sessionParticipant: db.prepare(
+    "SELECT p.id, p.name, p.wishes FROM participant_sessions s " +
+    "JOIN participants p ON p.id = s.participant_id " +
+    "WHERE s.token_hash = ? AND s.expires_at > ?"
+  ),
+  deleteSession: db.prepare("DELETE FROM participant_sessions WHERE token_hash = ?"),
+  deleteSessionsOf: db.prepare("DELETE FROM participant_sessions WHERE participant_id = ?"),
 };
 
 function inTransaction(fn) {
@@ -122,7 +162,7 @@ function loadState() {
     name: p.name,
     wishes: JSON.parse(p.wishes),
     excludes: exclusionsByGiver.get(p.id) ?? [],
-    token: p.token,
+    hasPassword: Boolean(p.has_password),
   }));
 
   const assignments = {};
@@ -137,9 +177,51 @@ function clearDraw() {
   stmt.clearAssignments.run();
 }
 
-function newToken() {
-  return crypto.randomBytes(32).toString("hex");
+const isDrawn = () => Boolean(stmt.anyAssignment.get());
+
+// ---------- Passwörter ----------
+
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.scryptSync(password, salt, 32);
+  return `scrypt$${salt.toString("hex")}$${hash.toString("hex")}`;
 }
+
+function verifyPassword(password, stored) {
+  const [scheme, saltHex, hashHex] = String(stored || "").split("$");
+  if (scheme !== "scrypt") {
+    // Gleiche Rechenzeit wie bei einem echten Vergleich, damit man unbekannte Namen nicht erkennt.
+    crypto.scryptSync(String(password), "dummy-salt", 32);
+    return false;
+  }
+  const expected = Buffer.from(hashHex, "hex");
+  const actual = crypto.scryptSync(String(password), Buffer.from(saltHex, "hex"), expected.length);
+  return crypto.timingSafeEqual(actual, expected);
+}
+
+// Gut lesbar und abzutippen: ohne 0/o, 1/l/i.
+function generatePassword() {
+  const alphabet = "abcdefghjkmnpqrstuvwxyz23456789";
+  const part = () =>
+    Array.from({ length: 5 }, () => alphabet[crypto.randomInt(alphabet.length)]).join("");
+  return `${part()}-${part()}`;
+}
+
+function cleanPassword(value) {
+  if (typeof value !== "string" || value.length < MIN_PASSWORD_LENGTH || value.length > MAX_PASSWORD_LENGTH) {
+    throw new HttpError(400, `Das Passwort muss mindestens ${MIN_PASSWORD_LENGTH} Zeichen haben.`);
+  }
+  return value;
+}
+
+// Vergleich in konstanter Zeit, unabhängig von der Länge.
+function safeEqual(input, expected) {
+  const a = crypto.createHash("sha256").update(String(input)).digest();
+  const b = crypto.createHash("sha256").update(String(expected)).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+const sha256 = (value) => crypto.createHash("sha256").update(value).digest("hex");
 
 // ---------- Auslosung ----------
 
@@ -218,15 +300,7 @@ function explainBlocked(participants, { giverIds, receiverIds }) {
   return `Keine gültige Auslosung möglich. ${reason} Bitte Ausschlüsse entfernen.`;
 }
 
-// ---------- Sitzungen & Login ----------
-
-const sessions = new Map(); // token -> Ablaufzeitpunkt
-
-function createSession() {
-  const token = crypto.randomBytes(32).toString("hex");
-  sessions.set(token, Date.now() + SESSION_TTL_MS);
-  return token;
-}
+// ---------- Cookies & Anmeldung ----------
 
 function getCookie(req, name) {
   const header = req.headers.cookie || "";
@@ -237,39 +311,84 @@ function getCookie(req, name) {
   return null;
 }
 
-function isAuthenticated(req) {
+// Admin- und Teilnehmer-Cookies haben verschiedene Namen, weil Browser Cookies nicht nach
+// Port trennen (localhost:3000 und localhost:3001 teilen sich Cookies).
+// "Secure" nur hinter HTTPS (Caddy setzt X-Forwarded-Proto). Die Admin-Konsole läuft über
+// http://localhost, dort speichern manche Browser keine Secure-Cookies.
+function cookie(req, name, value, maxAgeMs) {
+  const parts = [
+    `${name}=${value}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Strict",
+    `Max-Age=${Math.floor(maxAgeMs / 1000)}`,
+  ];
+  if (req.headers["x-forwarded-proto"] === "https") parts.push("Secure");
+  return parts.join("; ");
+}
+
+// Admin-Sitzungen liegen nur im Speicher, ein Neustart meldet ab.
+const adminSessions = new Map(); // token -> Ablaufzeitpunkt
+
+function isAdmin(req) {
   const token = getCookie(req, "wichtel_session");
   if (!token) return false;
-  const expires = sessions.get(token);
+  const expires = adminSessions.get(token);
   if (!expires) return false;
   if (expires < Date.now()) {
-    sessions.delete(token);
+    adminSessions.delete(token);
     return false;
   }
   return true;
 }
 
-function passwordMatches(input) {
-  // Beide Werte hashen, damit die Länge keine Rolle spielt (timingSafeEqual verlangt gleiche Länge).
-  const a = crypto.createHash("sha256").update(String(input)).digest();
-  const b = crypto.createHash("sha256").update(ADMIN_PASSWORD).digest();
-  return crypto.timingSafeEqual(a, b);
+// Zugangs-Cookie: abgeleitet vom Zugangspasswort. Ändert sich das Passwort, wird es ungültig.
+const accessCookieValue = () =>
+  crypto.createHmac("sha256", SECRET).update(`access\0${ACCESS_PASSWORD}`).digest("hex");
+
+function hasAccess(req) {
+  const value = getCookie(req, "wichtel_access");
+  return Boolean(value) && safeEqual(value, accessCookieValue());
 }
 
-// Ohne "Secure": Die Admin-Konsole wird nur über http://localhost (SSH-Tunnel) aufgerufen,
-// und manche Browser speichern dort keine Secure-Cookies.
-function sessionCookie(value, maxAgeSeconds) {
-  return [
-    `wichtel_session=${value}`,
-    "Path=/",
-    "HttpOnly",
-    "SameSite=Strict",
-    `Max-Age=${maxAgeSeconds}`,
-  ].join("; ");
+function requireAccess(req) {
+  if (!hasAccess(req)) throw new HttpError(403, "Bitte zuerst das Zugangspasswort eingeben.");
 }
 
-// Nach einem Fehlversuch sind weitere Anmeldungen kurz gesperrt (auch parallele).
-let loginBlockedUntil = 0;
+function currentParticipant(req) {
+  const token = getCookie(req, "wichtel_me");
+  if (!token) return null;
+  return stmt.sessionParticipant.get(sha256(token), Date.now()) ?? null;
+}
+
+function requireParticipant(req) {
+  const p = currentParticipant(req);
+  if (!p) throw new HttpError(401, "Bitte melde dich an.");
+  return p;
+}
+
+function createParticipantSession(id) {
+  const token = crypto.randomBytes(32).toString("hex");
+  stmt.insertSession.run(sha256(token), id, Date.now() + PARTICIPANT_TTL_MS);
+  return token;
+}
+
+// Nach einem Fehlversuch ist dieselbe Anmeldung kurz gesperrt (auch parallele Versuche).
+const blockedUntil = new Map(); // Schlüssel -> Zeitpunkt
+
+function assertNotBlocked(key) {
+  if ((blockedUntil.get(key) ?? 0) > Date.now()) {
+    throw new HttpError(429, "Zu viele Versuche. Bitte kurz warten.");
+  }
+}
+
+function block(key) {
+  const now = Date.now();
+  if (blockedUntil.size > 1000) {
+    for (const [k, until] of blockedUntil) if (until <= now) blockedUntil.delete(k);
+  }
+  blockedUntil.set(key, now + LOGIN_BLOCK_MS);
+}
 
 // ---------- HTTP-Hilfen ----------
 
@@ -313,8 +432,8 @@ async function readJson(req) {
   return body;
 }
 
-function requireAuth(req) {
-  if (!isAuthenticated(req)) throw new HttpError(401, "Nicht angemeldet.");
+function requireAdmin(req) {
+  if (!isAdmin(req)) throw new HttpError(401, "Nicht angemeldet.");
 }
 
 function cleanName(value) {
@@ -330,9 +449,18 @@ function participantExists(id) {
 }
 
 // SQLite vergleicht nur ASCII ohne Groß-/Kleinschreibung, deshalb zusätzlich hier (Änne = änne).
-function nameTaken(name) {
-  const key = (n) => n.normalize("NFC").toLocaleLowerCase("de");
-  return stmt.allParticipants.all().some((p) => key(p.name) === key(name));
+const nameKey = (n) => n.normalize("NFC").toLocaleLowerCase("de");
+
+function findByName(name) {
+  return stmt.loginCandidates.all().find((p) => nameKey(p.name) === nameKey(name));
+}
+
+// Legt eine Person an. Aufrufer kümmert sich um die Transaktion.
+function insertParticipant(name, wishes, password) {
+  if (findByName(name)) throw new HttpError(409, `„${name}“ gibt es schon.`);
+  const id = crypto.randomUUID();
+  stmt.insertParticipant.run(id, name, JSON.stringify(wishes), hashPassword(password));
+  return id;
 }
 
 // ---------- Wünsche & Ausschlüsse ----------
@@ -389,13 +517,13 @@ function replaceExcludes(id, receivers) {
 
 // ---------- Teilnehmer-Ansicht ----------
 
-// Was eine Teilnehmerin / ein Teilnehmer sehen darf: nur die eigene Ziehung.
-function participantView(p) {
+// Was eine Teilnehmerin / ein Teilnehmer sehen darf: eigene Daten und nur die eigene Ziehung.
+function participantView(id) {
+  const self = stmt.participantRow.get(id);
   const others = stmt.allParticipants.all()
-    .filter((q) => q.id !== p.id)
+    .filter((q) => q.id !== id)
     .map((q) => ({ id: q.id, name: q.name }));
-  const excludes = stmt.excludesOf.all(p.id).map((r) => r.receiver_id);
-  const assignment = stmt.assignmentOf.get(p.id);
+  const assignment = stmt.assignmentOf.get(id);
 
   let target = null;
   if (assignment) {
@@ -404,112 +532,189 @@ function participantView(p) {
   }
 
   return {
-    name: p.name,
-    wishes: JSON.parse(p.wishes),
+    name: self.name,
+    wishes: JSON.parse(self.wishes),
     others,
-    excludes,
-    locked: Boolean(stmt.anyAssignment.get()),
+    excludes: currentExcludes(id),
+    locked: isDrawn(),
     target,
   };
 }
 
-// ---------- API-Routen ----------
+// ---------- API: Teilnehmer ----------
+
+const PARTICIPANT_API = new Set([
+  "/api/p/status",
+  "/api/p/access",
+  "/api/p/register",
+  "/api/p/login",
+  "/api/p/logout",
+  "/api/p/me",
+  "/api/p/me/wishes",
+  "/api/p/me/excludes",
+]);
+
+// Wichtig bei allen Routen mit Body: erst die Daten empfangen, dann prüfen und speichern.
+// Zwischen Prüfung und Speichern darf kein "await" liegen, sonst könnte dazwischen ausgelost werden.
+async function handleParticipantApi(req, res, pathname) {
+  const method = req.method;
+  const route = `${method} ${pathname}`;
+
+  if (route === "GET /api/p/status") {
+    return sendJson(res, 200, {
+      access: hasAccess(req),
+      loggedIn: Boolean(currentParticipant(req)),
+      registrationOpen: !isDrawn(),
+    });
+  }
+
+  if (route === "POST /api/p/access") {
+    const body = await readJson(req);
+    assertNotBlocked("access");
+    if (!safeEqual(body.password, ACCESS_PASSWORD)) {
+      block("access");
+      throw new HttpError(401, "Falsches Zugangspasswort.");
+    }
+    return sendJson(res, 200, { ok: true }, {
+      "Set-Cookie": cookie(req, "wichtel_access", accessCookieValue(), PARTICIPANT_TTL_MS),
+    });
+  }
+
+  if (route === "POST /api/p/register") {
+    const body = await readJson(req);
+    requireAccess(req);
+    if (isDrawn()) {
+      throw new HttpError(423,
+        "Die Auslosung ist schon erfolgt, neue Anmeldungen sind nicht mehr möglich. " +
+        "Bitte wende dich an die Organisation.");
+    }
+    const name = cleanName(body.name);
+    const wishes = parseWishes(body.wishes ?? []);
+    const password = cleanPassword(body.password);
+    if (findByName(name)) {
+      throw new HttpError(409, `„${name}“ gibt es schon. Falls du das bist, melde dich an.`);
+    }
+    const id = insertParticipant(name, wishes, password);
+    const token = createParticipantSession(id);
+    return sendJson(res, 200, participantView(id), {
+      "Set-Cookie": cookie(req, "wichtel_me", token, PARTICIPANT_TTL_MS),
+    });
+  }
+
+  if (route === "POST /api/p/login") {
+    const body = await readJson(req);
+    requireAccess(req);
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    const p = name ? findByName(name) : undefined;
+    const key = `login:${p ? p.id : nameKey(name)}`;
+    assertNotBlocked(key);
+    if (!verifyPassword(body.password, p?.password_hash)) {
+      block(key);
+      throw new HttpError(401, "Name oder Passwort falsch.");
+    }
+    const token = createParticipantSession(p.id);
+    return sendJson(res, 200, participantView(p.id), {
+      "Set-Cookie": cookie(req, "wichtel_me", token, PARTICIPANT_TTL_MS),
+    });
+  }
+
+  if (route === "POST /api/p/logout") {
+    const token = getCookie(req, "wichtel_me");
+    if (token) stmt.deleteSession.run(sha256(token));
+    return sendJson(res, 200, { ok: true }, {
+      "Set-Cookie": cookie(req, "wichtel_me", "", 0),
+    });
+  }
+
+  if (route === "GET /api/p/me") {
+    return sendJson(res, 200, participantView(requireParticipant(req).id));
+  }
+
+  if (route === "PUT /api/p/me/wishes") {
+    const body = await readJson(req);
+    const p = requireParticipant(req);
+    const wishes = parseWishes(body.wishes);
+    assertUnchanged(body.previous, currentWishes(p.id));
+    stmt.updateWishes.run(JSON.stringify(wishes), p.id);
+    return sendJson(res, 200, participantView(p.id));
+  }
+
+  if (route === "PUT /api/p/me/excludes") {
+    const body = await readJson(req);
+    const p = requireParticipant(req);
+    // Nach der Auslosung sind Ausschlüsse gesperrt, sonst würde die Ziehung ungültig.
+    if (isDrawn()) {
+      throw new HttpError(423, "Die Auslosung ist schon erfolgt. Ausschlüsse können nicht mehr geändert werden.");
+    }
+    const receivers = parseExcludes(body.excludes, p.id);
+    const others = stmt.allParticipants.all().length - 1;
+    if (receivers.length > 0 && receivers.length >= others) {
+      throw new HttpError(400, "Du kannst nicht alle ausschließen. Mindestens eine Person muss übrig bleiben.");
+    }
+    assertUnchanged(body.previous, currentExcludes(p.id), { unordered: true });
+    inTransaction(() => replaceExcludes(p.id, receivers));
+    return sendJson(res, 200, participantView(p.id));
+  }
+
+  throw new HttpError(PARTICIPANT_API.has(pathname) ? 405 : 404,
+    PARTICIPANT_API.has(pathname) ? "Methode nicht erlaubt." : "Nicht gefunden.");
+}
+
+// ---------- API: Admin ----------
 
 async function handleApi(req, res, pathname) {
   const method = req.method;
 
+  if (pathname.startsWith("/api/p/")) {
+    return handleParticipantApi(req, res, pathname);
+  }
+
   if (pathname === "/api/session" && method === "GET") {
-    return sendJson(res, 200, { authenticated: isAuthenticated(req) });
+    return sendJson(res, 200, { authenticated: isAdmin(req) });
   }
 
   if (pathname === "/api/login" && method === "POST") {
     const body = await readJson(req);
-    if (Date.now() < loginBlockedUntil) {
-      throw new HttpError(429, "Zu viele Versuche. Bitte kurz warten.");
-    }
-    if (!passwordMatches(body.password)) {
-      loginBlockedUntil = Date.now() + LOGIN_BLOCK_MS;
+    assertNotBlocked("admin");
+    if (!safeEqual(body.password, ADMIN_PASSWORD)) {
+      block("admin");
       throw new HttpError(401, "Falsches Passwort.");
     }
-    const token = createSession();
+    const token = crypto.randomBytes(32).toString("hex");
+    adminSessions.set(token, Date.now() + SESSION_TTL_MS);
     return sendJson(res, 200, { ok: true }, {
-      "Set-Cookie": sessionCookie(token, SESSION_TTL_MS / 1000),
+      "Set-Cookie": cookie(req, "wichtel_session", token, SESSION_TTL_MS),
     });
   }
 
   if (pathname === "/api/logout" && method === "POST") {
     const token = getCookie(req, "wichtel_session");
-    if (token) sessions.delete(token);
+    if (token) adminSessions.delete(token);
     return sendJson(res, 200, { ok: true }, {
-      "Set-Cookie": sessionCookie("", 0),
+      "Set-Cookie": cookie(req, "wichtel_session", "", 0),
     });
   }
 
-  // Teilnehmer-Routen: Zugriff nur mit persönlichem Token im Pfad
-  const meMatch = pathname.match(ME_API);
-  if (meMatch) {
-    const [, token, sub] = meMatch;
-    const lookup = () => {
-      const p = stmt.participantByToken.get(token);
-      if (!p) throw new HttpError(404, "Dieser Link ist ungültig.");
-      return p;
-    };
-    lookup();
-
-    if (!sub && method === "GET") {
-      return sendJson(res, 200, participantView(lookup()));
-    }
-
-    // Erst die Daten empfangen, dann prüfen und speichern: Zwischen Prüfung und
-    // Speichern darf kein "await" liegen, sonst könnte dazwischen ausgelost werden.
-    if (sub === "/wishes" && method === "PUT") {
-      const body = await readJson(req);
-      const p = lookup();
-      const wishes = parseWishes(body.wishes);
-      assertUnchanged(body.previous, currentWishes(p.id));
-      stmt.updateWishes.run(JSON.stringify(wishes), p.id);
-      return sendJson(res, 200, participantView(lookup()));
-    }
-
-    if (sub === "/excludes" && method === "PUT") {
-      const body = await readJson(req);
-      const p = lookup();
-      // Nach der Auslosung sind Ausschlüsse gesperrt, sonst würde die Ziehung ungültig.
-      if (stmt.anyAssignment.get()) {
-        throw new HttpError(423, "Die Auslosung ist schon erfolgt. Ausschlüsse können nicht mehr geändert werden.");
-      }
-      const receivers = parseExcludes(body.excludes, p.id);
-      const others = stmt.allParticipants.all().length - 1;
-      if (receivers.length > 0 && receivers.length >= others) {
-        throw new HttpError(400, "Du kannst nicht alle ausschließen. Mindestens eine Person muss übrig bleiben.");
-      }
-      assertUnchanged(body.previous, currentExcludes(p.id), { unordered: true });
-      inTransaction(() => replaceExcludes(p.id, receivers));
-      return sendJson(res, 200, participantView(p));
-    }
-
-    throw new HttpError(405, "Methode nicht erlaubt.");
-  }
-
   // Ab hier nur mit Anmeldung
-  requireAuth(req);
+  requireAdmin(req);
 
   if (pathname === "/api/state" && method === "GET") {
     return sendJson(res, 200, loadState());
   }
 
+  // Person für jemanden anlegen (z. B. ohne Handy). Das Passwort wird einmalig angezeigt.
   if (pathname === "/api/participants" && method === "POST") {
     const body = await readJson(req);
     const name = cleanName(body.name);
-    if (nameTaken(name)) throw new HttpError(409, `„${name}“ gibt es schon.`);
+    const password = generatePassword();
     inTransaction(() => {
-      stmt.insertParticipant.run(crypto.randomUUID(), name, newToken());
+      insertParticipant(name, [], password);
       clearDraw();
     });
-    return sendJson(res, 200, loadState());
+    return sendJson(res, 200, { ...loadState(), password });
   }
 
-  const participantMatch = pathname.match(/^\/api\/participants\/([0-9a-f-]{36})(\/wishes|\/excludes|\/token)?$/);
+  const participantMatch = pathname.match(/^\/api\/participants\/([0-9a-f-]{36})(\/wishes|\/excludes|\/password)?$/);
   if (participantMatch) {
     const [, id, sub] = participantMatch;
     const assertExists = () => {
@@ -525,10 +730,15 @@ async function handleApi(req, res, pathname) {
       return sendJson(res, 200, loadState());
     }
 
-    // Neuer persönlicher Link, der alte wird ungültig. Die Auslosung bleibt bestehen.
-    if (sub === "/token" && method === "POST") {
-      stmt.updateToken.run(newToken(), id);
-      return sendJson(res, 200, loadState());
+    // Neues Passwort erzeugen. Die Person wird überall abgemeldet, die Auslosung bleibt.
+    if (sub === "/password" && method === "POST") {
+      const password = generatePassword();
+      inTransaction(() => {
+        stmt.updatePassword.run(hashPassword(password), id);
+        stmt.deleteSessionsOf.run(id);
+      });
+      blockedUntil.delete(`login:${id}`);
+      return sendJson(res, 200, { ...loadState(), password });
     }
 
     if (sub === "/wishes" && method === "PUT") {
@@ -589,17 +799,13 @@ const CONTENT_TYPES = {
   ".ico": "image/x-icon",
 };
 
-const ME_API = /^\/api\/me\/([0-9a-f]{64})(\/wishes|\/excludes)?$/;
-const ME_PAGE = /^\/me\/[0-9a-f]{64}$/;
-
 // Alles, was über den öffentlichen Port erreichbar ist. Der Rest ist dort 404.
-const PUBLIC_PATHS = new Set(["/", "/me.js", "/styles.css"]);
-const isPublicPath = (pathname) =>
-  PUBLIC_PATHS.has(pathname) || ME_PAGE.test(pathname) || ME_API.test(pathname);
+const PUBLIC_PATHS = new Set(["/", "/app.js", "/styles.css"]);
+const isPublicPath = (pathname) => PUBLIC_PATHS.has(pathname) || PARTICIPANT_API.has(pathname);
 
 function serveStatic(res, pathname, isPublic) {
   const aliases = { "/": isPublic ? "/index.html" : "/admin.html", "/admin": "/admin.html" };
-  const requested = ME_PAGE.test(pathname) ? "/me.html" : aliases[pathname] || pathname;
+  const requested = aliases[pathname] || pathname;
   const filePath = path.normalize(path.join(PUBLIC_DIR, requested));
 
   // Nur Dateien unterhalb von public/ ausliefern.

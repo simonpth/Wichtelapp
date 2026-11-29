@@ -161,3 +161,67 @@ button.small {
   .row { flex-direction: column; align-items: stretch; }
   button { width: 100%; }
 }
+
+.page-header,
+.admin-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+}
+
+.page-header h1,
+.admin-header h1 {
+  text-align: left;
+}
+
+.page-header button,
+.admin-header button {
+  background: rgba(255, 255, 255, 0.15);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  width: auto;
+}
+
+.card.narrow {
+  max-width: 420px;
+  margin: 2rem auto;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.stack input {
+  flex: none;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.95rem;
+}
+
+fieldset.field {
+  border: none;
+  margin: 0;
+  padding: 0;
+}
+
+fieldset.field legend {
+  padding: 0;
+  margin-bottom: 0.25rem;
+}
+
+.card h3 {
+  margin: 0.5rem 0;
+  font-size: 1.05rem;
+}
+
+.password-note {
+  font-size: 0.85rem;
+  color: var(--accent);
+}

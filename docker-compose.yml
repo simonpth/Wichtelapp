@@ -5,6 +5,7 @@ services:
     restart: unless-stopped
     environment:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Bitte ADMIN_PASSWORD in der Datei .env setzen}
+      ACCESS_PASSWORD: ${ACCESS_PASSWORD:?Bitte ACCESS_PASSWORD in der Datei .env setzen}
       PUBLIC_URL: https://${DOMAIN:?Bitte DOMAIN in der Datei .env setzen}
     ports:
       # Admin-Konsole nur auf dem Server selbst (per SSH-Tunnel erreichbar), nicht aus dem Internet.

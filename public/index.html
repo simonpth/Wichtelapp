@@ -4,21 +4,112 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
-  <title>Wichtel-Auslosung</title>
+  <title>Wichteln</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <header>
-    <h1>🎁 Wichtel-Auslosung</h1>
+  <header class="page-header">
+    <h1>🎁 Wichteln</h1>
+    <button id="logout-btn" type="button" class="secondary small" hidden>Abmelden</button>
   </header>
+
   <main>
-    <section class="card">
-      <h2>Du suchst deine Ziehung?</h2>
-      <p>
-        Du hast von der Organisation einen persönlichen Link bekommen. Bitte öffne diesen Link,
-        dort kannst du deine Wünsche eintragen und deine Ziehung ansehen.
-      </p>
+    <div class="budget-hint" role="note">
+      💶 <strong>Hinweis zum Betrag:</strong> Der maximale Betrag liegt bei <strong>±15 €</strong>.
+    </div>
+
+    <p id="load-error" class="error" hidden></p>
+
+    <!-- Schritt 1: gemeinsames Zugangspasswort -->
+    <section id="access-view" class="card narrow" hidden>
+      <h2>Zugang</h2>
+      <p>Bitte gib das Zugangspasswort ein, das du von der Organisation bekommen hast.</p>
+      <form id="access-form" class="stack">
+        <input id="access-password" type="password" placeholder="Zugangspasswort" autocomplete="off" required>
+        <button type="submit">Weiter</button>
+      </form>
+      <p id="access-error" class="error" hidden></p>
     </section>
+
+    <!-- Schritt 2: anlegen oder anmelden -->
+    <div id="start-view" hidden>
+      <section id="register-card" class="card">
+        <h2>Neu hier? Leg dich an</h2>
+        <form id="register-form" class="stack">
+          <label class="field">Dein Name
+            <input id="register-name" type="text" maxlength="40" autocomplete="username" required>
+          </label>
+          <fieldset class="field">
+            <legend>Deine Wünsche (max. 3, kannst du später ändern)</legend>
+            <input class="wish-input" id="register-wish-0" type="text" maxlength="100" placeholder="Wunsch 1">
+            <input class="wish-input" id="register-wish-1" type="text" maxlength="100" placeholder="Wunsch 2">
+            <input class="wish-input" id="register-wish-2" type="text" maxlength="100" placeholder="Wunsch 3">
+          </fieldset>
+          <label class="field">Dein eigenes Passwort (mindestens 6 Zeichen)
+            <input id="register-password" type="password" minlength="6" autocomplete="new-password" required>
+          </label>
+          <label class="field">Passwort wiederholen
+            <input id="register-password2" type="password" minlength="6" autocomplete="new-password" required>
+          </label>
+          <p class="muted">Mit deinem Namen und diesem Passwort kommst du später wieder auf deine Seite.</p>
+          <button type="submit">Anlegen</button>
+        </form>
+        <p id="register-error" class="error" hidden></p>
+      </section>
+
+      <section id="register-closed" class="card" hidden>
+        <h2>Anmeldung geschlossen</h2>
+        <p>Die Auslosung ist schon erfolgt. Neue Personen können sich nicht mehr anlegen. Bitte wende dich an die Organisation.</p>
+      </section>
+
+      <section class="card">
+        <h2>Schon angelegt? Anmelden</h2>
+        <form id="login-form" class="stack">
+          <input id="login-name" type="text" placeholder="Dein Name" maxlength="40" autocomplete="username" required>
+          <input id="login-password" type="password" placeholder="Dein Passwort" autocomplete="current-password" required>
+          <button type="submit">Anmelden</button>
+        </form>
+        <p id="login-error" class="error" hidden></p>
+        <p class="muted">Passwort vergessen? Die Organisation kann es zurücksetzen.</p>
+      </section>
+    </div>
+
+    <!-- Schritt 3: eigene Seite -->
+    <div id="me-view" hidden>
+      <section id="result-card" class="card reveal" hidden>
+        <h2>Deine Ziehung</h2>
+        <p>Du beschenkst:</p>
+        <div class="target" id="target-name"></div>
+        <p class="muted">Wünsche:</p>
+        <ul id="target-wishes"></ul>
+      </section>
+
+      <section id="waiting-card" class="card" hidden>
+        <p>Die Auslosung hat noch nicht stattgefunden. Schau später wieder vorbei, dann siehst du hier, wen du beschenkst.</p>
+      </section>
+
+      <section class="card">
+        <h2 id="greeting"></h2>
+        <h3>Deine Wünsche (max. 3)</h3>
+        <form id="wish-form">
+          <input class="wish-input" id="wish-0" type="text" maxlength="100" placeholder="Wunsch 1">
+          <input class="wish-input" id="wish-1" type="text" maxlength="100" placeholder="Wunsch 2">
+          <input class="wish-input" id="wish-2" type="text" maxlength="100" placeholder="Wunsch 3">
+          <button type="submit">Wünsche speichern</button>
+        </form>
+        <p id="wish-status" class="muted" hidden></p>
+      </section>
+
+      <section class="card">
+        <h3>Darf nicht beschenken</h3>
+        <p class="muted">Kreuze Personen an, die du nicht beschenken möchtest (z. B. deine Partnerin oder deinen Partner).</p>
+        <div id="exclude-list" class="exclude-list"></div>
+        <p id="locked-note" class="muted" hidden></p>
+        <p id="exclude-status" class="error" hidden></p>
+      </section>
+    </div>
   </main>
+
+  <script src="/app.js"></script>
 </body>
 </html>
