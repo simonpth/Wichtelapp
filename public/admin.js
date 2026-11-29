@@ -18,11 +18,20 @@ const emptyHint = $("empty-hint");
 const statusText = $("status");
 const drawBtn = $("draw-btn");
 const clearBtn = $("clear-btn");
+const revealBtn = $("reveal-btn");
+const overviewTable = $("overview-table");
+const resultHeading = $("result-heading");
 
 // ---------- State ----------
 
-// Vom Server geliefert: { participants: [{id,name,wishes,excludes}], assignments: {giverId: receiverId} }
-let state = { participants: [], assignments: {} };
+// Vom Server geliefert: { participants: [{id,name,wishes,excludes,token}], assignments: {giverId: receiverId}, publicUrl }
+const emptyState = () => ({ participants: [], assignments: {}, publicUrl: "" });
+let state = emptyState();
+let revealed = false; // Ziehungen erst auf Klick zeigen (falls die Admin-Person selbst mitwichtelt)
+let rows = new Map(); // id -> { wishInputs, boxes, resultCell, element }
+let rowSignature = "";
+let queue = Promise.resolve(); // Aktionen nacheinander ausführen
+const REFRESH_MS = 15000;
 
 // ---------- Helpers ----------
 
@@ -76,15 +85,21 @@ async function api(method, url, body) {
   return data;
 }
 
-// Führt eine Aktion aus und zeigt Fehler zentral an.
-async function run(action) {
-  showGlobalError("");
-  try {
-    await action();
-  } catch (err) {
-    if (err.status === 401) return showLogin("Sitzung abgelaufen. Bitte neu anmelden.");
-    showGlobalError(err.message);
-  }
+// Führt Aktionen nacheinander aus und zeigt Fehler zentral an.
+function run(action, { background = false } = {}) {
+  queue = queue.then(async () => {
+    if (adminSection.hidden) return;
+    if (!background) showGlobalError("");
+    try {
+      await action();
+    } catch (err) {
+      if (err.status === 401) return showLogin("Sitzung abgelaufen. Bitte neu anmelden.");
+      if (!background) showGlobalError(err.message);
+      if (err.status === 409 || err.status === 404) await refresh().catch(() => {});
+      else render(); // z. B. Häkchen zurücksetzen
+    }
+  });
+  return queue;
 }
 
 function applyState(newState) {
@@ -93,50 +108,82 @@ function applyState(newState) {
   render();
 }
 
+async function refresh() {
+  applyState(await api("GET", "/api/state"));
+}
+
+const hasDraw = () => Object.keys(state.assignments).length > 0;
+
+// Rückfrage, bevor eine Änderung die vorhandene Auslosung löscht.
+function confirmDrawLoss() {
+  return !hasDraw() || confirm(
+    "Achtung: Diese Änderung löscht die vorhandene Auslosung. " +
+    "Nach einer neuen Auslosung ziehen alle neu. Trotzdem fortfahren?"
+  );
+}
+
 // ---------- Rendering ----------
 
 function render() {
   emptyHint.hidden = state.participants.length > 0;
-  tbody.replaceChildren(...state.participants.map(renderRow));
-  renderOverview();
+
+  // Zeilen nur neu aufbauen, wenn sich die Teilnehmerliste ändert. Sonst werden sie
+  // aktualisiert, damit Cursor und ungespeicherte Eingaben erhalten bleiben.
+  const signature = JSON.stringify(state.participants.map((p) => [p.id, p.name]));
+  if (signature !== rowSignature) {
+    rowSignature = signature;
+    rows = new Map(state.participants.map((p) => [p.id, buildRow(p)]));
+    tbody.replaceChildren(...[...rows.values()].map((row) => row.element));
+  }
+  state.participants.forEach(updateRow);
 
   const count = Object.keys(state.assignments).length;
+  if (!count) revealed = false;
   statusText.textContent = count
     ? `Auslosung vorhanden (${count} Zuordnungen).`
     : "Noch keine Auslosung.";
   clearBtn.disabled = count === 0;
+  revealBtn.disabled = count === 0;
+  revealBtn.textContent = revealed ? "Ergebnisse verbergen" : "Ergebnisse anzeigen";
+  resultHeading.hidden = !revealed;
+  overviewTable.hidden = !revealed;
+  renderOverview();
 }
 
-function renderRow(p) {
-  const wishInputs = padWishes(p.wishes).map((value, i) =>
-    el("input", {
+function buildRow(p) {
+  const wishInputs = Array.from({ length: MAX_WISHES }, (_, i) => {
+    const input = el("input", {
       class: "wish-input",
       type: "text",
       maxlength: "100",
       placeholder: `Wunsch ${i + 1}`,
-      value,
       "aria-label": `${p.name}, Wunsch ${i + 1}`,
-      onchange: (e) => run(() => saveWishes(p, i, e.target.value)),
-    })
-  );
+    });
+    input.dataset.saved = "";
+    input.addEventListener("change", () => run(() => saveWishes(p.id, i, input)));
+    return input;
+  });
 
-  const others = state.participants.filter((q) => q.id !== p.id);
-  const excludeBoxes = others.map((q) =>
-    el(
-      "label",
-      {},
-      el("input", {
+  const boxes = new Map();
+  const labels = state.participants
+    .filter((q) => q.id !== p.id)
+    .map((q) => {
+      const box = el("input", {
         type: "checkbox",
-        checked: p.excludes.includes(q.id),
-        onchange: (e) => run(() => toggleExclusion(p, q, e.target.checked)),
-      }),
-      " " + q.name
-    )
-  );
+        onchange: (e) => {
+          const { checked } = e.target;
+          run(() => toggleExclusion(p.id, q.id, checked));
+        },
+      });
+      boxes.set(q.id, box);
+      return el("label", {}, box, " " + q.name);
+    });
 
-  const receiverId = state.assignments[p.id];
+  const resultCell = el("td");
+  const button = (text, onclick) =>
+    el("button", { type: "button", class: "secondary small", text, onclick });
 
-  return el(
+  const element = el(
     "tr",
     {},
     el("td", {}, el("strong", { text: p.name })),
@@ -144,22 +191,44 @@ function renderRow(p) {
     el(
       "td",
       {},
-      excludeBoxes.length
-        ? el("div", { class: "exclude-list" }, ...excludeBoxes)
+      labels.length
+        ? el("div", { class: "exclude-list" }, ...labels)
         : el("span", { class: "muted", text: "–" })
     ),
-    el("td", { text: receiverId ? nameOf(receiverId) : "–" }),
-    el("td", {}, el("button", {
-      type: "button",
-      class: "secondary small",
-      text: "Entfernen",
-      onclick: () => run(() => removeParticipant(p)),
-    }))
+    resultCell,
+    el(
+      "td",
+      {},
+      el(
+        "div",
+        { class: "actions" },
+        button("Link kopieren", () => copyLink(p.id)),
+        button("Neuer Link", () => run(() => renewLink(p.id))),
+        button("Entfernen", () => run(() => removeParticipant(p.id)))
+      )
+    )
   );
+
+  return { element, wishInputs, boxes, resultCell };
+}
+
+function updateRow(p) {
+  const row = rows.get(p.id);
+  padWishes(p.wishes).forEach((value, i) => {
+    const input = row.wishInputs[i];
+    if (input.value !== input.dataset.saved) return; // ungespeicherte Eingabe behalten
+    input.dataset.saved = value;
+    if (input.value !== value) input.value = value;
+  });
+  for (const [id, box] of row.boxes) box.checked = p.excludes.includes(id);
+
+  const receiverId = state.assignments[p.id];
+  row.resultCell.textContent = receiverId ? nameOf(receiverId) : "–";
+  row.resultCell.hidden = !revealed;
 }
 
 function renderOverview() {
-  const rows = Object.entries(state.assignments)
+  const entries = (revealed ? Object.entries(state.assignments) : [])
     .map(([giverId, receiverId]) => ({
       giver: nameOf(giverId),
       receiver: findParticipant(receiverId),
@@ -167,7 +236,7 @@ function renderOverview() {
     .sort((a, b) => a.giver.localeCompare(b.giver, "de"));
 
   overviewBody.replaceChildren(
-    ...rows.map(({ giver, receiver }) => {
+    ...entries.map(({ giver, receiver }) => {
       const wishes = receiver?.wishes ?? [];
       return el(
         "tr",
@@ -182,50 +251,87 @@ function renderOverview() {
 
 // ---------- Aktionen ----------
 
-async function addParticipant() {
+// "entered" ist der Feldinhalt beim Absenden. Die Aktion läuft ggf. erst später.
+async function addParticipant(entered) {
   addError.hidden = true;
-  const name = newName.value.trim();
+  const name = entered.trim();
   if (!name) {
     addError.textContent = "Bitte einen Namen eingeben.";
     addError.hidden = false;
     return;
   }
+  if (!confirmDrawLoss()) return;
   try {
     applyState(await api("POST", "/api/participants", { name }));
-    newName.value = "";
+    // Inzwischen neu Getipptes stehen lassen.
+    if (newName.value === entered) newName.value = "";
   } catch (err) {
+    if (err.status === 401) throw err;
     addError.textContent = err.message;
     addError.hidden = false;
   }
 }
 
-async function removeParticipant(p) {
-  if (!confirm(`„${p.name}“ wirklich entfernen? Wünsche und Ausschlüsse dieser Person gehen verloren.`)) return;
-  applyState(await api("DELETE", `/api/participants/${p.id}`));
+// Link für die Teilnehmerin / den Teilnehmer. Die öffentliche Adresse kommt vom Server (PUBLIC_URL).
+async function copyLink(id) {
+  const p = findParticipant(id);
+  const base = state.publicUrl || location.origin;
+  const url = `${base}/me/${p.token}`;
+  try {
+    await navigator.clipboard.writeText(url);
+    alert(`Link für ${p.name} kopiert:\n${url}`);
+  } catch {
+    prompt(`Link für ${p.name}:`, url);
+  }
 }
 
-async function saveWishes(p, index, value) {
+async function renewLink(id) {
+  if (!confirm(`Neuen Link für „${nameOf(id)}“ erzeugen? Der bisherige Link funktioniert dann nicht mehr.`)) return;
+  applyState(await api("POST", `/api/participants/${id}/token`));
+  alert("Neuer Link erzeugt. Bitte kopieren und weitergeben.");
+}
+
+async function removeParticipant(id) {
+  const warning = hasDraw() ? " Die vorhandene Auslosung wird dabei gelöscht." : "";
+  if (!confirm(`„${nameOf(id)}“ wirklich entfernen? Wünsche und Ausschlüsse dieser Person gehen verloren.${warning}`)) return;
+  applyState(await api("DELETE", `/api/participants/${id}`));
+}
+
+async function saveWishes(id, index, input) {
+  const p = findParticipant(id);
+  if (!p) return;
+  const entered = input.value;
   const next = padWishes(p.wishes);
-  next[index] = value.trim();
-  applyState(await api("PUT", `/api/participants/${p.id}/wishes`, {
-    wishes: next.filter(Boolean),
-  }));
+  next[index] = entered.trim();
+  try {
+    const newState = await api("PUT", `/api/participants/${id}/wishes`, {
+      wishes: next.filter(Boolean),
+      previous: p.wishes,
+    });
+    if (input.value === entered) input.dataset.saved = entered; // gilt als gespeichert
+    applyState(newState);
+  } catch (err) {
+    if (err.status === 409) input.value = input.dataset.saved; // Serverstand anzeigen
+    throw err;
+  }
 }
 
-async function toggleExclusion(giver, receiver, checked) {
+async function toggleExclusion(giverId, receiverId, checked) {
+  const giver = findParticipant(giverId);
+  if (!giver) return;
+  if (!confirmDrawLoss()) return render();
   const excludes = new Set(giver.excludes);
-  if (checked) excludes.add(receiver.id);
-  else excludes.delete(receiver.id);
-  applyState(await api("PUT", `/api/participants/${giver.id}/excludes`, {
+  if (checked) excludes.add(receiverId);
+  else excludes.delete(receiverId);
+  applyState(await api("PUT", `/api/participants/${giverId}/excludes`, {
     excludes: [...excludes],
+    previous: giver.excludes,
   }));
 }
 
 async function draw() {
-  if (Object.keys(state.assignments).length &&
-      !confirm("Es gibt bereits eine Auslosung. Neu auslosen?")) {
-    return;
-  }
+  if (hasDraw() && !confirm("Es gibt bereits eine Auslosung. Neu auslosen?")) return;
+  revealed = false;
   applyState(await api("POST", "/api/draw"));
 }
 
@@ -240,6 +346,12 @@ function showLogin(message = "") {
   loginSection.hidden = false;
   adminSection.hidden = true;
   logoutBtn.hidden = true;
+  state = emptyState();
+  revealed = false;
+  rowSignature = "";
+  rows = new Map();
+  tbody.replaceChildren();
+  overviewBody.replaceChildren();
   loginError.textContent = message;
   loginError.hidden = !message;
 }
@@ -251,7 +363,7 @@ async function enterAdmin() {
   loginSection.hidden = true;
   adminSection.hidden = false;
   logoutBtn.hidden = false;
-  await run(async () => applyState(await api("GET", "/api/state")));
+  await run(refresh);
 }
 
 loginForm.addEventListener("submit", async (e) => {
@@ -270,7 +382,6 @@ loginForm.addEventListener("submit", async (e) => {
 
 logoutBtn.addEventListener("click", async () => {
   await api("POST", "/api/logout").catch(() => {});
-  state = { participants: [], assignments: {} };
   showLogin();
 });
 
@@ -278,10 +389,22 @@ logoutBtn.addEventListener("click", async () => {
 
 addForm.addEventListener("submit", (e) => {
   e.preventDefault();
-  addParticipant();
+  const entered = newName.value;
+  run(() => addParticipant(entered));
 });
 drawBtn.addEventListener("click", () => run(draw));
 clearBtn.addEventListener("click", () => run(clearDrawAction));
+revealBtn.addEventListener("click", () => {
+  revealed = !revealed;
+  render();
+});
+
+// Eingaben der Teilnehmer regelmäßig nachladen.
+const refreshQuietly = () => {
+  if (!document.hidden) run(refresh, { background: true });
+};
+setInterval(refreshQuietly, REFRESH_MS);
+window.addEventListener("focus", refreshQuietly);
 
 // ---------- Start ----------
 

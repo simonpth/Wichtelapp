@@ -41,15 +41,6 @@ main {
   padding: 1rem;
 }
 
-footer {
-  max-width: 720px;
-  margin: 0 auto 2rem;
-  padding: 0 1rem;
-  color: var(--muted);
-  font-size: 0.85rem;
-  text-align: center;
-}
-
 .budget-hint {
   background: var(--hint-bg);
   border: 1px solid var(--hint-border);
@@ -79,7 +70,7 @@ footer {
 }
 
 input[type="text"],
-select {
+input[type="password"] {
   flex: 1 1 200px;
   padding: 0.5rem 0.6rem;
   border: 1px solid var(--border);
@@ -112,44 +103,6 @@ button.secondary:hover { background: #f0ece6; }
 button.small {
   padding: 0.25rem 0.6rem;
   font-size: 0.85rem;
-}
-
-.participants {
-  list-style: none;
-  padding: 0;
-  margin: 0.75rem 0 0;
-}
-
-.participant {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 0.75rem;
-  margin-bottom: 0.75rem;
-}
-
-.participant-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 0.5rem;
-}
-
-.participant-head h3 {
-  margin: 0;
-  font-size: 1.05rem;
-}
-
-fieldset {
-  border: none;
-  padding: 0;
-  margin: 0.5rem 0 0;
-}
-
-legend {
-  font-size: 0.85rem;
-  color: var(--muted);
-  padding: 0;
-  margin-bottom: 0.25rem;
 }
 
 .wish-input {
@@ -202,14 +155,6 @@ legend {
 .reveal ul {
   margin: 0.25rem 0 0.75rem;
   padding-left: 1.2rem;
-}
-
-.reveal .budget {
-  font-size: 0.9rem;
-  color: #7a5a00;
-  background: var(--hint-bg);
-  border-radius: 6px;
-  padding: 0.4rem 0.6rem;
 }
 
 @media (max-width: 480px) {

@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Dein Wichtel</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header>
+    <h1>🎁 Dein Wichtel</h1>
+  </header>
+
+  <main>
+    <div class="budget-hint" role="note">
+      💶 <strong>Hinweis zum Betrag:</strong> Der maximale Betrag liegt bei <strong>±15 €</strong>.
+    </div>
+
+    <p id="load-error" class="error" hidden></p>
+
+    <div id="content" hidden>
+      <section id="result-card" class="card reveal" hidden>
+        <h2>Deine Ziehung</h2>
+        <p>Du beschenkst:</p>
+        <div class="target" id="target-name"></div>
+        <p class="muted">Wünsche:</p>
+        <ul id="target-wishes"></ul>
+      </section>
+
+      <section class="card">
+        <h2 id="greeting"></h2>
+        <h3>Deine Wünsche (max. 3)</h3>
+        <form id="wish-form">
+          <input class="wish-input" id="wish-0" type="text" maxlength="100" placeholder="Wunsch 1">
+          <input class="wish-input" id="wish-1" type="text" maxlength="100" placeholder="Wunsch 2">
+          <input class="wish-input" id="wish-2" type="text" maxlength="100" placeholder="Wunsch 3">
+          <button type="submit">Wünsche speichern</button>
+        </form>
+        <p id="wish-status" class="muted" hidden></p>
+      </section>
+
+      <section class="card">
+        <h3>Darf nicht beschenken</h3>
+        <p class="muted">Kreuze Personen an, die du nicht beschenken möchtest.</p>
+        <div id="exclude-list" class="exclude-list"></div>
+        <p id="locked-note" class="muted" hidden></p>
+        <p id="exclude-status" class="error" hidden></p>
+      </section>
+    </div>
+  </main>
+
+  <script src="/me.js"></script>
+</body>
+</html>

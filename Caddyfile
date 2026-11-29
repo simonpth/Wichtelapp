@@ -1,0 +1,8 @@
+# Öffentlicher Zugang für die Teilnehmer. Die Domain kommt aus der .env (DOMAIN=...).
+# Caddy holt das HTTPS-Zertifikat automatisch (Ports 80 und 443 müssen erreichbar sein).
+# Weitergeleitet wird nur an den öffentlichen Port der App (3001). Dort gibt es
+# ausschließlich die Teilnehmer-Seiten, die Admin-Konsole läuft auf einem anderen Port.
+{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy wichtel:3001
+}

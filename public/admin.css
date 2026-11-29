@@ -70,3 +70,14 @@ td .exclude-list {
   max-height: 160px;
   overflow-y: auto;
 }
+
+.actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.35rem;
+}
+
+.actions button {
+  white-space: nowrap;
+}

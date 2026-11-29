@@ -3,63 +3,22 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
   <title>Wichtel-Auslosung</title>
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <header>
     <h1>🎁 Wichtel-Auslosung</h1>
   </header>
-
   <main>
-    <div class="budget-hint" role="note">
-      💶 <strong>Hinweis zum Betrag:</strong> Der maximale Betrag liegt bei <strong>±15 €</strong>.
-    </div>
-
     <section class="card">
-      <h2>1. Teilnehmer</h2>
-
-      <form id="add-form" class="row">
-        <input id="new-name" type="text" placeholder="Name der Person" maxlength="40" autocomplete="off">
-        <button type="submit">Hinzufügen</button>
-      </form>
-      <p id="form-error" class="error" hidden></p>
-
-      <p id="empty-hint" class="muted">Noch keine Teilnehmer.</p>
-      <ul id="participant-list" class="participants"></ul>
-    </section>
-
-    <section class="card">
-      <h2>2. Auslosung</h2>
-      <p class="muted">
-        Ausschlüsse gelten einseitig: Wer bei „Darf nicht beschenken“ eine Person ankreuzt,
-        bekommt diese Person nicht zugelost.
+      <h2>Du suchst deine Ziehung?</h2>
+      <p>
+        Du hast von der Organisation einen persönlichen Link bekommen. Bitte öffne diesen Link,
+        dort kannst du deine Wünsche eintragen und deine Ziehung ansehen.
       </p>
-      <div class="row">
-        <button id="draw-btn" type="button">Auslosen</button>
-        <button id="reset-btn" type="button" class="secondary">Alles zurücksetzen</button>
-      </div>
-      <p id="draw-error" class="error" hidden></p>
-    </section>
-
-    <section id="result-section" class="card" hidden>
-      <h2>3. Ziehung ansehen</h2>
-      <p class="muted">
-        Jede Person wählt den eigenen Namen und sieht nur die eigene Ziehung.
-        Danach das Gerät an die nächste Person weitergeben.
-      </p>
-      <div class="row">
-        <select id="who-select" aria-label="Wer bist du?"></select>
-        <button id="show-btn" type="button">Anzeigen</button>
-      </div>
-      <div id="reveal" class="reveal" hidden></div>
     </section>
   </main>
-
-  <footer>
-    Die Daten werden nur im Browser dieses Geräts gespeichert.
-  </footer>
-
-  <script src="app.js"></script>
 </body>
 </html>

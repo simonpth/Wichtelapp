@@ -1,4 +1,4 @@
-// Wichtel-App: Server für Raspberry Pi (oder jeden anderen Rechner mit Node.js 22.13+).
+// Wichtel-App: Server für Linux/Docker (oder jeden Rechner mit Node.js 22.13+).
 // Liefert die statischen Seiten aus, stellt eine kleine JSON-API bereit und speichert
 // alles in einer SQLite-Datei. Keine externen Abhängigkeiten.
 
@@ -14,17 +14,21 @@ import { DatabaseSync } from "node:sqlite";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, "public");
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
+// Zwei getrennte Ports: PORT bedient alles inklusive Admin-Konsole, PUBLIC_PORT nur die Teilnehmer-Seiten.
 const PORT = Number(process.env.PORT || 3000);
+const PUBLIC_PORT = Number(process.env.PUBLIC_PORT || 3001);
+// Der Admin-Port ist ohne weitere Angabe nur lokal erreichbar. Im Container setzt das Dockerfile 0.0.0.0.
+const ADMIN_HOST = process.env.ADMIN_HOST || "127.0.0.1";
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "";
-// Auf 1 setzen, wenn die App hinter HTTPS läuft (Cookie nur über https).
-const COOKIE_SECURE = process.env.COOKIE_SECURE === "1";
+// Öffentliche Adresse, z. B. https://wichtel.deine-domain.de (für die Teilnehmer-Links in der Admin-Konsole).
+const PUBLIC_URL = (process.env.PUBLIC_URL || "").replace(/\/+$/, "");
 
 const MAX_WISHES = 3;
 const MAX_NAME_LENGTH = 40;
 const MAX_WISH_LENGTH = 100;
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
-const DRAW_ATTEMPTS = 50;
 const MAX_BODY_BYTES = 64 * 1024;
+const LOGIN_BLOCK_MS = 1000;
 
 if (ADMIN_PASSWORD.length < 8) {
   console.error("Fehler: ADMIN_PASSWORD ist nicht gesetzt oder kürzer als 8 Zeichen.");
@@ -61,14 +65,30 @@ db.exec(`
   );
 `);
 
+// Migration: persönlicher Token pro Teilnehmer (für den Link der Person).
+const participantColumns = db.prepare("PRAGMA table_info(participants)").all().map((c) => c.name);
+if (!participantColumns.includes("token")) {
+  db.exec("ALTER TABLE participants ADD COLUMN token TEXT");
+}
+db.exec("CREATE UNIQUE INDEX IF NOT EXISTS participants_token_key ON participants (token)");
+for (const row of db.prepare("SELECT id FROM participants WHERE token IS NULL").all()) {
+  db.prepare("UPDATE participants SET token = ? WHERE id = ?").run(newToken(), row.id);
+}
+
 const stmt = {
   allParticipants: db.prepare(
-    "SELECT id, name, wishes FROM participants ORDER BY name COLLATE NOCASE"
+    "SELECT id, name, wishes, token FROM participants ORDER BY name COLLATE NOCASE"
   ),
+  participantByToken: db.prepare("SELECT id, name, wishes FROM participants WHERE token = ?"),
+  updateToken: db.prepare("UPDATE participants SET token = ? WHERE id = ?"),
+  participantRow: db.prepare("SELECT name, wishes FROM participants WHERE id = ?"),
+  excludesOf: db.prepare("SELECT receiver_id FROM exclusions WHERE giver_id = ?"),
+  assignmentOf: db.prepare("SELECT receiver_id FROM assignments WHERE giver_id = ?"),
+  anyAssignment: db.prepare("SELECT 1 AS found FROM assignments LIMIT 1"),
   allExclusions: db.prepare("SELECT giver_id, receiver_id FROM exclusions"),
   allAssignments: db.prepare("SELECT giver_id, receiver_id FROM assignments"),
   participantById: db.prepare("SELECT id FROM participants WHERE id = ?"),
-  insertParticipant: db.prepare("INSERT INTO participants (id, name) VALUES (?, ?)"),
+  insertParticipant: db.prepare("INSERT INTO participants (id, name, token) VALUES (?, ?, ?)"),
   deleteParticipant: db.prepare("DELETE FROM participants WHERE id = ?"),
   updateWishes: db.prepare("UPDATE participants SET wishes = ? WHERE id = ?"),
   deleteExclusionsOf: db.prepare("DELETE FROM exclusions WHERE giver_id = ?"),
@@ -102,6 +122,7 @@ function loadState() {
     name: p.name,
     wishes: JSON.parse(p.wishes),
     excludes: exclusionsByGiver.get(p.id) ?? [],
+    token: p.token,
   }));
 
   const assignments = {};
@@ -109,11 +130,15 @@ function loadState() {
     assignments[row.giver_id] = row.receiver_id;
   }
 
-  return { participants, assignments };
+  return { participants, assignments, publicUrl: PUBLIC_URL };
 }
 
 function clearDraw() {
   stmt.clearAssignments.run();
+}
+
+function newToken() {
+  return crypto.randomBytes(32).toString("hex");
 }
 
 // ---------- Auslosung ----------
@@ -128,7 +153,9 @@ function shuffle(array) {
 }
 
 // Perfekte Zuordnung über Kuhn-Algorithmus auf zufällig sortierten Listen.
-// Liefert { giverId: receiverId } oder null, wenn keine gültige Auslosung existiert.
+// Liefert { assignments: { giverId: receiverId } } oder, wenn keine gültige Auslosung
+// existiert, { blocked: { giverIds, receiverIds } }: Diese Schenkenden haben zusammen
+// weniger mögliche Beschenkte, als sie brauchen.
 function drawAssignments(participants) {
   const givers = shuffle(participants);
   const options = new Map();
@@ -155,14 +182,40 @@ function drawAssignments(participants) {
   }
 
   for (const giver of givers) {
-    if (!tryAssign(giver.id, new Set())) return null;
+    const visited = new Set();
+    if (!tryAssign(giver.id, visited)) {
+      const receiverIds = [...visited];
+      const giverIds = [giver.id, ...receiverIds.map((id) => giverOfReceiver.get(id))];
+      return { blocked: { giverIds, receiverIds } };
+    }
   }
 
-  const result = {};
+  const assignments = {};
   for (const [receiverId, giverId] of giverOfReceiver) {
-    result[giverId] = receiverId;
+    assignments[giverId] = receiverId;
   }
-  return result;
+  return { assignments };
+}
+
+// Verständliche Begründung, warum nicht ausgelost werden kann.
+function explainBlocked(participants, { giverIds, receiverIds }) {
+  const names = (ids) =>
+    participants.filter((p) => ids.includes(p.id)).map((p) => p.name).join(", ");
+
+  const unreachable = participants.filter((r) =>
+    participants.every((g) => g.id === r.id || g.excludes.includes(r.id))
+  );
+  let reason;
+  if (unreachable.length) {
+    reason = `Niemand darf ${unreachable.map((p) => p.name).join(" bzw. ")} beschenken.`;
+  } else if (receiverIds.length === 0) {
+    reason = `${names(giverIds)} darf niemanden beschenken.`;
+  } else {
+    reason =
+      `Diese ${giverIds.length} Personen (${names(giverIds)}) dürfen zusammen nur ` +
+      `${receiverIds.length} beschenken (${names(receiverIds)}).`;
+  }
+  return `Keine gültige Auslosung möglich. ${reason} Bitte Ausschlüsse entfernen.`;
 }
 
 // ---------- Sitzungen & Login ----------
@@ -203,19 +256,20 @@ function passwordMatches(input) {
   return crypto.timingSafeEqual(a, b);
 }
 
+// Ohne "Secure": Die Admin-Konsole wird nur über http://localhost (SSH-Tunnel) aufgerufen,
+// und manche Browser speichern dort keine Secure-Cookies.
 function sessionCookie(value, maxAgeSeconds) {
-  const parts = [
+  return [
     `wichtel_session=${value}`,
     "Path=/",
     "HttpOnly",
     "SameSite=Strict",
     `Max-Age=${maxAgeSeconds}`,
-  ];
-  if (COOKIE_SECURE) parts.push("Secure");
-  return parts.join("; ");
+  ].join("; ");
 }
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// Nach einem Fehlversuch sind weitere Anmeldungen kurz gesperrt (auch parallele).
+let loginBlockedUntil = 0;
 
 // ---------- HTTP-Hilfen ----------
 
@@ -247,11 +301,16 @@ async function readJson(req) {
     chunks.push(chunk);
   }
   if (chunks.length === 0) return {};
+  let body;
   try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   } catch {
     throw new HttpError(400, "Ungültiges JSON.");
   }
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    throw new HttpError(400, "Erwartet ein JSON-Objekt.");
+  }
+  return body;
 }
 
 function requireAuth(req) {
@@ -270,6 +329,90 @@ function participantExists(id) {
   return Boolean(stmt.participantById.get(id));
 }
 
+// SQLite vergleicht nur ASCII ohne Groß-/Kleinschreibung, deshalb zusätzlich hier (Änne = änne).
+function nameTaken(name) {
+  const key = (n) => n.normalize("NFC").toLocaleLowerCase("de");
+  return stmt.allParticipants.all().some((p) => key(p.name) === key(name));
+}
+
+// ---------- Wünsche & Ausschlüsse ----------
+
+function parseWishes(input) {
+  if (!Array.isArray(input) || input.length > MAX_WISHES) {
+    throw new HttpError(400, `Bitte höchstens ${MAX_WISHES} Wünsche angeben.`);
+  }
+  return input
+    .map((w) => {
+      if (typeof w !== "string") throw new HttpError(400, "Wünsche müssen Text sein.");
+      const t = w.trim();
+      if (t.length > MAX_WISH_LENGTH) {
+        throw new HttpError(400, `Ein Wunsch darf höchstens ${MAX_WISH_LENGTH} Zeichen haben.`);
+      }
+      return t;
+    })
+    .filter(Boolean);
+}
+
+function parseExcludes(input, giverId) {
+  if (!Array.isArray(input)) throw new HttpError(400, "excludes muss eine Liste sein.");
+  const receivers = [...new Set(input)];
+  for (const rid of receivers) {
+    if (typeof rid !== "string" || rid === giverId || !participantExists(rid)) {
+      throw new HttpError(400, "Ungültiger Ausschluss.");
+    }
+  }
+  return receivers;
+}
+
+// Schutz vor dem Überschreiben fremder Änderungen: Der Client schickt mit, welchen Stand
+// er geändert hat ("previous"). Weicht der gespeicherte Stand davon ab, wird abgelehnt.
+function assertUnchanged(previous, current, { unordered = false } = {}) {
+  if (!Array.isArray(previous)) throw new HttpError(400, "previous muss eine Liste sein.");
+  const key = (list) => JSON.stringify(unordered ? [...list].sort() : list);
+  if (key(previous) !== key(current)) {
+    throw new HttpError(409, "Die Daten wurden inzwischen an anderer Stelle geändert.");
+  }
+}
+
+function currentWishes(id) {
+  return JSON.parse(stmt.participantRow.get(id).wishes);
+}
+
+function currentExcludes(id) {
+  return stmt.excludesOf.all(id).map((r) => r.receiver_id);
+}
+
+function replaceExcludes(id, receivers) {
+  stmt.deleteExclusionsOf.run(id);
+  for (const rid of receivers) stmt.insertExclusion.run(id, rid);
+}
+
+// ---------- Teilnehmer-Ansicht ----------
+
+// Was eine Teilnehmerin / ein Teilnehmer sehen darf: nur die eigene Ziehung.
+function participantView(p) {
+  const others = stmt.allParticipants.all()
+    .filter((q) => q.id !== p.id)
+    .map((q) => ({ id: q.id, name: q.name }));
+  const excludes = stmt.excludesOf.all(p.id).map((r) => r.receiver_id);
+  const assignment = stmt.assignmentOf.get(p.id);
+
+  let target = null;
+  if (assignment) {
+    const t = stmt.participantRow.get(assignment.receiver_id);
+    target = { name: t.name, wishes: JSON.parse(t.wishes) };
+  }
+
+  return {
+    name: p.name,
+    wishes: JSON.parse(p.wishes),
+    others,
+    excludes,
+    locked: Boolean(stmt.anyAssignment.get()),
+    target,
+  };
+}
+
 // ---------- API-Routen ----------
 
 async function handleApi(req, res, pathname) {
@@ -281,8 +424,11 @@ async function handleApi(req, res, pathname) {
 
   if (pathname === "/api/login" && method === "POST") {
     const body = await readJson(req);
+    if (Date.now() < loginBlockedUntil) {
+      throw new HttpError(429, "Zu viele Versuche. Bitte kurz warten.");
+    }
     if (!passwordMatches(body.password)) {
-      await sleep(1000); // einfache Bremse gegen Passwort-Raten
+      loginBlockedUntil = Date.now() + LOGIN_BLOCK_MS;
       throw new HttpError(401, "Falsches Passwort.");
     }
     const token = createSession();
@@ -299,6 +445,52 @@ async function handleApi(req, res, pathname) {
     });
   }
 
+  // Teilnehmer-Routen: Zugriff nur mit persönlichem Token im Pfad
+  const meMatch = pathname.match(ME_API);
+  if (meMatch) {
+    const [, token, sub] = meMatch;
+    const lookup = () => {
+      const p = stmt.participantByToken.get(token);
+      if (!p) throw new HttpError(404, "Dieser Link ist ungültig.");
+      return p;
+    };
+    lookup();
+
+    if (!sub && method === "GET") {
+      return sendJson(res, 200, participantView(lookup()));
+    }
+
+    // Erst die Daten empfangen, dann prüfen und speichern: Zwischen Prüfung und
+    // Speichern darf kein "await" liegen, sonst könnte dazwischen ausgelost werden.
+    if (sub === "/wishes" && method === "PUT") {
+      const body = await readJson(req);
+      const p = lookup();
+      const wishes = parseWishes(body.wishes);
+      assertUnchanged(body.previous, currentWishes(p.id));
+      stmt.updateWishes.run(JSON.stringify(wishes), p.id);
+      return sendJson(res, 200, participantView(lookup()));
+    }
+
+    if (sub === "/excludes" && method === "PUT") {
+      const body = await readJson(req);
+      const p = lookup();
+      // Nach der Auslosung sind Ausschlüsse gesperrt, sonst würde die Ziehung ungültig.
+      if (stmt.anyAssignment.get()) {
+        throw new HttpError(423, "Die Auslosung ist schon erfolgt. Ausschlüsse können nicht mehr geändert werden.");
+      }
+      const receivers = parseExcludes(body.excludes, p.id);
+      const others = stmt.allParticipants.all().length - 1;
+      if (receivers.length > 0 && receivers.length >= others) {
+        throw new HttpError(400, "Du kannst nicht alle ausschließen. Mindestens eine Person muss übrig bleiben.");
+      }
+      assertUnchanged(body.previous, currentExcludes(p.id), { unordered: true });
+      inTransaction(() => replaceExcludes(p.id, receivers));
+      return sendJson(res, 200, participantView(p));
+    }
+
+    throw new HttpError(405, "Methode nicht erlaubt.");
+  }
+
   // Ab hier nur mit Anmeldung
   requireAuth(req);
 
@@ -309,25 +501,21 @@ async function handleApi(req, res, pathname) {
   if (pathname === "/api/participants" && method === "POST") {
     const body = await readJson(req);
     const name = cleanName(body.name);
-    const id = crypto.randomUUID();
-    try {
-      inTransaction(() => {
-        stmt.insertParticipant.run(id, name);
-        clearDraw();
-      });
-    } catch (err) {
-      if (String(err.message).includes("UNIQUE")) {
-        throw new HttpError(409, `„${name}“ gibt es schon.`);
-      }
-      throw err;
-    }
+    if (nameTaken(name)) throw new HttpError(409, `„${name}“ gibt es schon.`);
+    inTransaction(() => {
+      stmt.insertParticipant.run(crypto.randomUUID(), name, newToken());
+      clearDraw();
+    });
     return sendJson(res, 200, loadState());
   }
 
-  const participantMatch = pathname.match(/^\/api\/participants\/([0-9a-f-]{36})(\/wishes|\/excludes)?$/);
+  const participantMatch = pathname.match(/^\/api\/participants\/([0-9a-f-]{36})(\/wishes|\/excludes|\/token)?$/);
   if (participantMatch) {
     const [, id, sub] = participantMatch;
-    if (!participantExists(id)) throw new HttpError(404, "Teilnehmer nicht gefunden.");
+    const assertExists = () => {
+      if (!participantExists(id)) throw new HttpError(404, "Teilnehmer nicht gefunden.");
+    };
+    assertExists();
 
     if (!sub && method === "DELETE") {
       inTransaction(() => {
@@ -337,35 +525,28 @@ async function handleApi(req, res, pathname) {
       return sendJson(res, 200, loadState());
     }
 
+    // Neuer persönlicher Link, der alte wird ungültig. Die Auslosung bleibt bestehen.
+    if (sub === "/token" && method === "POST") {
+      stmt.updateToken.run(newToken(), id);
+      return sendJson(res, 200, loadState());
+    }
+
     if (sub === "/wishes" && method === "PUT") {
       const body = await readJson(req);
-      if (!Array.isArray(body.wishes) || body.wishes.length > MAX_WISHES) {
-        throw new HttpError(400, `Bitte höchstens ${MAX_WISHES} Wünsche angeben.`);
-      }
-      const wishes = body.wishes.map((w) => {
-        if (typeof w !== "string") throw new HttpError(400, "Wünsche müssen Text sein.");
-        const t = w.trim();
-        if (t.length > MAX_WISH_LENGTH) {
-          throw new HttpError(400, `Ein Wunsch darf höchstens ${MAX_WISH_LENGTH} Zeichen haben.`);
-        }
-        return t;
-      }).filter(Boolean);
+      assertExists();
+      const wishes = parseWishes(body.wishes);
+      assertUnchanged(body.previous, currentWishes(id));
       stmt.updateWishes.run(JSON.stringify(wishes), id);
       return sendJson(res, 200, loadState());
     }
 
     if (sub === "/excludes" && method === "PUT") {
       const body = await readJson(req);
-      if (!Array.isArray(body.excludes)) throw new HttpError(400, "excludes muss eine Liste sein.");
-      const receivers = [...new Set(body.excludes)];
-      for (const rid of receivers) {
-        if (typeof rid !== "string" || rid === id || !participantExists(rid)) {
-          throw new HttpError(400, "Ungültiger Ausschluss.");
-        }
-      }
+      assertExists();
+      const receivers = parseExcludes(body.excludes, id);
+      assertUnchanged(body.previous, currentExcludes(id), { unordered: true });
       inTransaction(() => {
-        stmt.deleteExclusionsOf.run(id);
-        for (const rid of receivers) stmt.insertExclusion.run(id, rid);
+        replaceExcludes(id, receivers);
         clearDraw();
       });
       return sendJson(res, 200, loadState());
@@ -377,20 +558,11 @@ async function handleApi(req, res, pathname) {
     if (state.participants.length < 2) {
       throw new HttpError(400, "Bitte mindestens 2 Teilnehmer anlegen.");
     }
-    let result = null;
-    for (let i = 0; i < DRAW_ATTEMPTS && !result; i++) {
-      result = drawAssignments(state.participants);
-    }
-    if (!result) {
-      throw new HttpError(
-        422,
-        "Keine gültige Auslosung möglich: Die Ausschlüsse sind zu streng. " +
-          "Bitte mindestens einen Ausschluss entfernen."
-      );
-    }
+    const { assignments, blocked } = drawAssignments(state.participants);
+    if (blocked) throw new HttpError(422, explainBlocked(state.participants, blocked));
     inTransaction(() => {
       clearDraw();
-      for (const [giverId, receiverId] of Object.entries(result)) {
+      for (const [giverId, receiverId] of Object.entries(assignments)) {
         stmt.insertAssignment.run(giverId, receiverId);
       }
     });
@@ -417,10 +589,17 @@ const CONTENT_TYPES = {
   ".ico": "image/x-icon",
 };
 
-const PAGE_ALIASES = { "/": "/index.html", "/admin": "/admin.html" };
+const ME_API = /^\/api\/me\/([0-9a-f]{64})(\/wishes|\/excludes)?$/;
+const ME_PAGE = /^\/me\/[0-9a-f]{64}$/;
 
-function serveStatic(res, pathname) {
-  const requested = PAGE_ALIASES[pathname] || pathname;
+// Alles, was über den öffentlichen Port erreichbar ist. Der Rest ist dort 404.
+const PUBLIC_PATHS = new Set(["/", "/me.js", "/styles.css"]);
+const isPublicPath = (pathname) =>
+  PUBLIC_PATHS.has(pathname) || ME_PAGE.test(pathname) || ME_API.test(pathname);
+
+function serveStatic(res, pathname, isPublic) {
+  const aliases = { "/": isPublic ? "/index.html" : "/admin.html", "/admin": "/admin.html" };
+  const requested = ME_PAGE.test(pathname) ? "/me.html" : aliases[pathname] || pathname;
   const filePath = path.normalize(path.join(PUBLIC_DIR, requested));
 
   // Nur Dateien unterhalb von public/ ausliefern.
@@ -436,39 +615,55 @@ function serveStatic(res, pathname) {
     "Content-Type": type,
     "Cache-Control": "no-cache",
     "X-Content-Type-Options": "nosniff",
-    "Referrer-Policy": "same-origin",
+    "Referrer-Policy": "no-referrer",
   });
   fs.createReadStream(filePath).pipe(res);
 }
 
 // ---------- Server ----------
 
-const server = http.createServer(async (req, res) => {
-  try {
-    const url = new URL(req.url, "http://localhost");
-    const pathname = decodeURIComponent(url.pathname);
+function createServer({ isPublic }) {
+  return http.createServer(async (req, res) => {
+    try {
+      // Bewusst ohne URL-Dekodierung: Alle gültigen Pfade bestehen aus einfachen Zeichen.
+      const pathname = req.url.split("?")[0];
 
-    if (pathname.startsWith("/api/")) {
-      await handleApi(req, res, pathname);
-    } else if (req.method === "GET" || req.method === "HEAD") {
-      serveStatic(res, pathname);
-    } else {
-      throw new HttpError(405, "Methode nicht erlaubt.");
+      if (isPublic && !isPublicPath(pathname)) {
+        throw new HttpError(404, "Nicht gefunden.");
+      }
+      if (pathname.startsWith("/api/")) {
+        await handleApi(req, res, pathname);
+      } else if (req.method === "GET" || req.method === "HEAD") {
+        serveStatic(res, pathname, isPublic);
+      } else {
+        throw new HttpError(405, "Methode nicht erlaubt.");
+      }
+    } catch (err) {
+      if (res.headersSent) {
+        res.end();
+        return;
+      }
+      if (err instanceof HttpError) {
+        sendJson(res, err.status, { error: err.message });
+      } else {
+        console.error(err);
+        sendJson(res, 500, { error: "Interner Fehler." });
+      }
     }
-  } catch (err) {
-    if (res.headersSent) {
-      res.end();
-      return;
-    }
-    if (err instanceof HttpError) {
-      sendJson(res, err.status, { error: err.message });
-    } else {
-      console.error(err);
-      sendJson(res, 500, { error: "Interner Fehler." });
-    }
-  }
+  });
+}
+
+createServer({ isPublic: false }).listen(PORT, ADMIN_HOST, () => {
+  console.log(`Admin-Konsole: ${ADMIN_HOST}:${PORT}`);
+});
+createServer({ isPublic: true }).listen(PUBLIC_PORT, () => {
+  console.log(`Teilnehmer-Seiten: Port ${PUBLIC_PORT}`);
 });
 
-server.listen(PORT, () => {
-  console.log(`Wichtel-App läuft auf Port ${PORT}`);
-});
+// Beim Stoppen des Containers die Datenbank sauber schließen und sofort beenden.
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.on(signal, () => {
+    db.close();
+    process.exit(0);
+  });
+}

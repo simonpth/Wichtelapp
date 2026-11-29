@@ -3,9 +3,32 @@ services:
     build: .
     image: wichtel-app:latest
     restart: unless-stopped
+    environment:
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Bitte ADMIN_PASSWORD in der Datei .env setzen}
+      PUBLIC_URL: https://${DOMAIN:?Bitte DOMAIN in der Datei .env setzen}
     ports:
-      - "127.0.0.1:8080:3000"  # Nur vom Pi selbst erreichbar (kein Zugriff aus dem Netz)
-    env_file:
-      - .env                  # enthält ADMIN_PASSWORD
+      # Admin-Konsole nur auf dem Server selbst (per SSH-Tunnel erreichbar), nicht aus dem Internet.
+      - "127.0.0.1:8080:3000"
     volumes:
-      - ./data:/data          # SQLite-Datenbank (wichtel.db)
+      - wichtel_data:/data     # SQLite-Datenbank (wichtel.db)
+
+  # Caddy: öffentliches HTTPS, leitet an den Teilnehmer-Port 3001 weiter.
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - wichtel
+
+volumes:
+  wichtel_data:
+  caddy_data:
+  caddy_config:

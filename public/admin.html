@@ -51,7 +51,7 @@
                 <th>Name</th>
                 <th>Wünsche (max. 3)</th>
                 <th>Darf nicht beschenken</th>
-                <th>Beschenkt</th>
+                <th id="result-heading" hidden>Beschenkt</th>
                 <th></th>
               </tr>
             </thead>
@@ -71,7 +71,9 @@
 
       <section class="card">
         <h2>Übersicht aller Ziehungen</h2>
-        <div class="table-wrap">
+        <p class="muted">Verborgen, damit du dir nicht versehentlich die Überraschung verdirbst.</p>
+        <button id="reveal-btn" type="button" class="secondary">Ergebnisse anzeigen</button>
+        <div id="overview-table" class="table-wrap" hidden>
           <table>
             <thead>
               <tr>
