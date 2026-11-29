@@ -41,8 +41,10 @@ Ablauf:
 
 | Wer | Wie | Erreichbar über |
 |---|---|---|
-| Teilnehmer | `https://<domain>/` mit Zugangspasswort, dann Name und eigenes Passwort | Internet, HTTPS über Caddy |
+| Teilnehmer | `https://<domain>/wichtel/` mit Zugangspasswort, dann Name und eigenes Passwort | Internet, HTTPS über Caddy |
 | Admin | `http://localhost:8080/admin` auf dem Server | nur per SSH-Tunnel |
+
+Caddy leitet nur `/wichtel/…` an die App weiter (ohne das Präfix), alles andere auf der Domain ergibt 404. Der Unterpfad steht in `Caddyfile` und in `PUBLIC_URL` in `docker-compose.yml`. Die App selbst verwendet nur relative Pfade und bekommt das Präfix für die Cookies über `X-Forwarded-Prefix`.
 
 Die App hat zwei getrennte Ports. Port `3001` liefert ausschließlich die Teilnehmer-Seiten, nur dorthin leitet Caddy weiter. Port `3000` mit der Admin-Konsole ist in Docker nur an `127.0.0.1:8080` des Servers gebunden.
 
@@ -87,7 +89,7 @@ Dann im Browser auf dem Laptop `http://localhost:8080/admin` öffnen, solange de
 
 ## Teilnehmer einladen
 
-Schick allen die Adresse `https://<domain>/` und das Zugangspasswort aus der `.env`. Wer kein Handy hat, den kannst du in der Admin-Konsole selbst anlegen. Das Passwort für diese Person wird dann einmal angezeigt.
+Schick allen die Adresse `https://<domain>/wichtel/` und das Zugangspasswort aus der `.env`. Wer kein Handy hat, den kannst du in der Admin-Konsole selbst anlegen. Das Passwort für diese Person wird dann einmal angezeigt.
 
 ## Betrieb
 

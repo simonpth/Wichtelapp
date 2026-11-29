@@ -226,6 +226,17 @@ describe("Zugangspasswort", () => {
       { "X-Forwarded-Proto": "https" });
     assert.match(https.headers.get("set-cookie"), /Secure/);
   });
+
+  it("unter einem Unterpfad gelten die Cookies nur dort", async () => {
+    const at = (prefix) => call(pub, "POST", "/api/p/access", { password: ACCESS },
+      prefix === undefined ? {} : { "X-Forwarded-Prefix": prefix });
+    assert.match((await at(undefined)).headers.get("set-cookie"), /Path=\/;/);
+    assert.match((await at("/wichtel")).headers.get("set-cookie"), /Path=\/wichtel;/);
+    // ungültige Werte fallen auf / zurück
+    for (const bad of ["wichtel", "/wichtel/", "/a;b", "/../x"]) {
+      assert.match((await at(bad)).headers.get("set-cookie"), /Path=\/;/, bad);
+    }
+  });
 });
 
 describe("Anlegen", () => {

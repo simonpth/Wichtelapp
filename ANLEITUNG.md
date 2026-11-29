@@ -167,14 +167,15 @@ Erwartet:
 **Mac:**
 
 ```bash
-curl -I https://DOMAIN/            # erwartet: 200
-curl https://DOMAIN/api/p/status   # erwartet: {"access":false,...}
-curl -I https://DOMAIN/admin       # erwartet: 404
-curl -I https://DOMAIN/api/state   # erwartet: 404
+curl -I https://DOMAIN/wichtel/                # erwartet: 200
+curl https://DOMAIN/wichtel/api/p/status       # erwartet: {"access":false,...}
+curl -I https://DOMAIN/wichtel/admin           # erwartet: 404
+curl -I https://DOMAIN/wichtel/api/state       # erwartet: 404
+curl -I https://DOMAIN/                        # erwartet: 404
 curl -m 5 http://SERVER-IP:8080/   # erwartet: Fehler (keine Verbindung oder Zeitüberschreitung)
 ```
 
-Wenn alle vier Ergebnisse passen, ist die Admin-Konsole von außen nicht erreichbar.
+Wenn alle Ergebnisse passen, ist die Admin-Konsole von außen nicht erreichbar.
 
 ## 8. Admin-Konsole öffnen
 
@@ -194,7 +195,7 @@ Ist Port 8080 auf deinem Mac belegt, nimm `-L 9090:127.0.0.1:8080` und öffne `h
 
 ## 9. Wichteln durchführen
 
-1. Allen `https://DOMAIN/` und das Zugangspasswort schicken.
+1. Allen `https://DOMAIN/wichtel/` und das Zugangspasswort schicken.
 2. Jede Person gibt das Zugangspasswort ein, legt sich mit Name, Wünschen und eigenem Passwort an und kann Ausschlüsse ankreuzen.
 3. Probier es zuerst selbst aus, am besten auf dem Handy.
 4. In der Konsole siehst du, wer sich angelegt hat. Ausschlüsse, die du schon kennst (z. B. Paare), kannst du dort selbst setzen. Soll es in beide Richtungen gelten, hake es bei beiden an.

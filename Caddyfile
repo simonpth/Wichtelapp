@@ -1,8 +1,22 @@
-# Öffentlicher Zugang für die Teilnehmer. Die Domain kommt aus der .env (DOMAIN=...).
+# Öffentlicher Zugang für die Teilnehmer unter https://DOMAIN/wichtel/
+# Die Domain kommt aus der .env (DOMAIN=...).
 # Caddy holt das HTTPS-Zertifikat automatisch (Ports 80 und 443 müssen erreichbar sein).
 # Weitergeleitet wird nur an den öffentlichen Port der App (3001). Dort gibt es
 # ausschließlich die Teilnehmer-Seiten, die Admin-Konsole läuft auf einem anderen Port.
 {$DOMAIN} {
 	encode zstd gzip
-	reverse_proxy wichtel:3001
+
+	# Ohne Schrägstrich am Ende würden die relativen Pfade der Seite nicht stimmen.
+	redir /wichtel /wichtel/ 308
+
+	# Präfix abschneiden (/wichtel/api/... -> /api/...) und der App mitteilen (für die Cookies).
+	handle_path /wichtel/* {
+		reverse_proxy wichtel:3001 {
+			header_up X-Forwarded-Prefix /wichtel
+		}
+	}
+
+	handle {
+		respond "Nicht gefunden" 404
+	}
 }

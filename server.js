@@ -315,10 +315,13 @@ function getCookie(req, name) {
 // Port trennen (localhost:3000 und localhost:3001 teilen sich Cookies).
 // "Secure" nur hinter HTTPS (Caddy setzt X-Forwarded-Proto). Die Admin-Konsole läuft über
 // http://localhost, dort speichern manche Browser keine Secure-Cookies.
+// Läuft die Seite unter einem Unterpfad, schickt Caddy ihn als X-Forwarded-Prefix (z. B. /wichtel),
+// und die Cookies gelten nur dort.
 function cookie(req, name, value, maxAgeMs) {
+  const prefix = String(req.headers["x-forwarded-prefix"] || "");
   const parts = [
     `${name}=${value}`,
-    "Path=/",
+    `Path=${/^(\/[\w-]+)+$/.test(prefix) ? prefix : "/"}`,
     "HttpOnly",
     "SameSite=Strict",
     `Max-Age=${Math.floor(maxAgeMs / 1000)}`,

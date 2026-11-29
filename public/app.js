@@ -1,4 +1,5 @@
 // Teilnehmer-Seite: Zugangspasswort -> anlegen oder anmelden -> eigene Seite.
+// Alle Pfade relativ, damit die Seite auch unter einem Unterpfad (z. B. /wichtel/) läuft.
 const MAX_WISHES = 3;
 const MIN_PASSWORD_LENGTH = 6;
 
@@ -49,8 +50,8 @@ const readWishes = (prefix) =>
 // Fragt den Server, wo die Person gerade steht, und zeigt den passenden Schritt.
 async function start() {
   try {
-    const status = await api("GET", "/api/p/status");
-    if (status.loggedIn) return enterMe(await api("GET", "/api/p/me"));
+    const status = await api("GET", "api/p/status");
+    if (status.loggedIn) return enterMe(await api("GET", "api/p/me"));
     if (!status.access) return showView("access-view");
     $("register-card").hidden = !status.registrationOpen;
     $("register-closed").hidden = status.registrationOpen;
@@ -81,7 +82,7 @@ $("access-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   showStatus("access-error", "");
   try {
-    await api("POST", "/api/p/access", { password: $("access-password").value });
+    await api("POST", "api/p/access", { password: $("access-password").value });
     $("access-password").value = "";
     await start();
   } catch (err) {
@@ -100,7 +101,7 @@ $("register-form").addEventListener("submit", async (e) => {
     return showStatus("register-error", "Die beiden Passwörter stimmen nicht überein.");
   }
   try {
-    const data = await api("POST", "/api/p/register", {
+    const data = await api("POST", "api/p/register", {
       name: $("register-name").value,
       wishes: readWishes("register-wish-"),
       password,
@@ -118,7 +119,7 @@ $("login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   showStatus("login-error", "");
   try {
-    const data = await api("POST", "/api/p/login", {
+    const data = await api("POST", "api/p/login", {
       name: $("login-name").value,
       password: $("login-password").value,
     });
@@ -131,7 +132,7 @@ $("login-form").addEventListener("submit", async (e) => {
 });
 
 $("logout-btn").addEventListener("click", async () => {
-  await api("POST", "/api/p/logout").catch(() => {});
+  await api("POST", "api/p/logout").catch(() => {});
   me = null;
   start();
 });
@@ -186,7 +187,7 @@ function saveWishes(event) {
 
   queue = queue.then(async () => {
     try {
-      me = await api("PUT", "/api/p/me/wishes", { wishes, previous: me.wishes });
+      me = await api("PUT", "api/p/me/wishes", { wishes, previous: me.wishes });
       renderWishes();
       renderResult();
       showStatus("wish-status", "Gespeichert.");
@@ -209,7 +210,7 @@ function saveExcludes(otherId, checked) {
     else excludes.delete(otherId);
 
     try {
-      me = await api("PUT", "/api/p/me/excludes", {
+      me = await api("PUT", "api/p/me/excludes", {
         excludes: [...excludes],
         previous: me.excludes,
       });
@@ -226,7 +227,7 @@ function saveExcludes(otherId, checked) {
 // Serverstand neu holen, ohne die Wunschfelder anzufassen.
 async function reload() {
   try {
-    me = await api("GET", "/api/p/me");
+    me = await api("GET", "api/p/me");
     renderResult();
     renderExcludes();
   } catch (err) {
